@@ -10,6 +10,6 @@ authors = ["Ghostbook contributors"]
 repository = "https://github.com/PeterJenkins98/Ghostbook"
 
 [profile.release]
-opt-level = 3
-lto = true
-codegen-units = 1
+opt-level = 2
+lto = false
+codegen-units = 16

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Ghostbook
+Comment=Read-only time-based Facebook feed client
+Exec=ghostbook-app
+Icon=ghostbook
+Terminal=false
+Type=Application
+Categories=Network;Social;
+Keywords=facebook;feed;social;rust;
+StartupWMClass=ghostbook-app
