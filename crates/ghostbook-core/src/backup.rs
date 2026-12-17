@@ -113,11 +113,17 @@ fn parse_follow_json(content: &str) -> Vec<Follow> {
     // Try structured root first
     if let Ok(root) = serde_json::from_str::<FbJsonRoot>(content) {
         let mut out = Vec::new();
-        for list in [root.friends, root.followers, root.following, root.pages, root.subscriptions]
-            .into_iter()
-            .flatten()
-            .into_iter()
-            .flatten()
+        for list in [
+            root.friends,
+            root.followers,
+            root.following,
+            root.pages,
+            root.subscriptions,
+        ]
+        .into_iter()
+        .flatten()
+        .into_iter()
+        .flatten()
         {
             if let Some(f) = entry_to_follow(list) {
                 out.push(f);
@@ -168,14 +174,15 @@ fn entry_to_follow(e: FbEntry) -> Option<Follow> {
 fn walk_value(v: &serde_json::Value, out: &mut Vec<Follow>) {
     match v {
         serde_json::Value::Object(map) => {
-            let name = map.get("name").and_then(|x| x.as_str()).map(|s| s.to_string());
-            let id = map
-                .get("id")
-                .and_then(|x| match x {
-                    serde_json::Value::String(s) => Some(s.clone()),
-                    serde_json::Value::Number(n) => Some(n.to_string()),
-                    _ => None,
-                });
+            let name = map
+                .get("name")
+                .and_then(|x| x.as_str())
+                .map(|s| s.to_string());
+            let id = map.get("id").and_then(|x| match x {
+                serde_json::Value::String(s) => Some(s.clone()),
+                serde_json::Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            });
             if let (Some(name), Some(id)) = (name, id) {
                 if !id.is_empty() && !name.is_empty() {
                     out.push(Follow {
@@ -220,7 +227,10 @@ fn parse_follow_html(content: &str) -> Vec<Follow> {
         }
         if id_end > 0 {
             let id = &rest[..id_end];
-            if id.len() >= 3 && !id.eq_ignore_ascii_case("profile") && !id.eq_ignore_ascii_case("pages") {
+            if id.len() >= 3
+                && !id.eq_ignore_ascii_case("profile")
+                && !id.eq_ignore_ascii_case("pages")
+            {
                 // Name is unknown from href alone; use id as name placeholder.
                 // User can rename manually. Avoid duplicates later.
                 out.push(Follow {
@@ -241,7 +251,10 @@ fn parse_follow_html(content: &str) -> Vec<Follow> {
 
 fn extract_id_from_url(url: &str) -> Option<String> {
     let parts: Vec<&str> = url.trim_end_matches('/').split('/').collect();
-    parts.last().map(|s| s.to_string()).filter(|s| !s.is_empty())
+    parts
+        .last()
+        .map(|s| s.to_string())
+        .filter(|s| !s.is_empty())
 }
 
 #[cfg(test)]

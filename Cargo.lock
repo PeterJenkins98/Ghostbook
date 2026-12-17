@@ -1427,7 +1427,7 @@ dependencies = [
 
 [[package]]
 name = "ghostbook-app"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "chrono",
  "eframe",
@@ -1435,6 +1435,7 @@ dependencies = [
  "ghostbook-core",
  "serde",
  "serde_json",
+ "winit",
 ]
 
 [[package]]

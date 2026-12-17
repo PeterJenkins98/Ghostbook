@@ -1,9 +1,14 @@
 [package]
 name = "ghostbook-app"
-version = "0.1.0"
+version = "0.1.2"
 edition = "2021"
 license = "MIT"
 description = "Ghostbook read-only Facebook feed client (egui)"
+
+# cdylib so cargo-apk can package the Android NativeActivity library;
+# rlib so the desktop binary can link against it.
+[lib]
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 ghostbook-core = { path = "../ghostbook-core" }
@@ -13,6 +18,25 @@ chrono = { version = "0.4", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+# android-activity glue for the NativeActivity entry point (android_main).
+# Feature unification only applies when building for Android.
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { version = "0.29", features = ["android-native-activity"] }
+
 [package.metadata.android]
 package = "com.ghostbook.app"
+build_targets = [
+    "aarch64-linux-android",
+    "armv7-linux-androideabi",
+    "x86_64-linux-android",
+]
+
+[package.metadata.android.application]
 label = "Ghostbook"
+theme = "@android:style/Theme.DeviceDefault.NoActionBar"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.INTERNET"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.ACCESS_NETWORK_STATE"

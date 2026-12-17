@@ -9,29 +9,49 @@ jobs:
   build-apk:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.85.1
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
-      - name: Install Android NDK
+      - name: Android environment diagnostics
         run: |
-          sudo apt-get update
-          sudo apt-get install -y wget unzip
-          wget -q https://dl.google.com/android/repository/android-ndk-r26b-linux.zip -O ndk.zip
-          unzip -q ndk.zip
-          echo "ANDROID_NDK_HOME=$PWD/android-ndk-r26b" >> $GITHUB_ENV
+          echo "== ANDROID env vars =="
+          env | grep -i '^ANDROID' || true
+          echo "== SDK platforms =="
+          ls "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/platforms" || true
+          echo "== build-tools =="
+          ls "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" || true
+          echo "== NDKs =="
+          ls "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/ndk" || true
+          # Fallback: point ANDROID_NDK_ROOT at the newest preinstalled NDK if no NDK var is set
+          if [ -z "${ANDROID_NDK_ROOT:-}${ANDROID_NDK_PATH:-}${ANDROID_NDK_HOME:-}${NDK_HOME:-}" ]; then
+            NDK_DIR=$(ls -d "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/ndk"/* 2>/dev/null | sort -V | tail -1 || true)
+            if [ -n "$NDK_DIR" ]; then
+              echo "ANDROID_NDK_ROOT=$NDK_DIR" >> "$GITHUB_ENV"
+              echo "Using preinstalled NDK: $NDK_DIR"
+            fi
+          fi
       - name: Install cargo-apk
-        run: cargo install cargo-apk --locked
+        run: cargo install cargo-apk --version 0.10.0 --locked
       - name: Build release APK
-        run: cargo apk build --release -p ghostbook-app
+        run: |
+          status=0
+          cargo apk build --release --lib -p ghostbook-app 2>&1 | tee apk.log || status=$?
+          if [ "$status" -ne 0 ]; then
+            grep -m 5 -E "^(error(\[|:)|Error: |panic)" apk.log | sed -e 's/%/%25/g' -e 's/^/::error title=cargo apk::/' || true
+            exit "$status"
+          fi
+      - name: Show APK output
+        run: find target -name "*.apk" -ls || true
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: ghostbook-android-apk
-          path: target/android/artifacts/*.apk
+          path: target/**/*.apk
+          if-no-files-found: error
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: target/android/artifacts/*.apk
+          files: target/**/*.apk
           generate_release_notes: true

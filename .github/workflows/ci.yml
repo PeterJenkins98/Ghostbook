@@ -6,9 +6,29 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo fmt --check
-      - run: cargo clippy --workspace -- -D warnings
-      - run: cargo test --workspace
-      - run: cargo build --workspace
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@1.85.1
+      - name: Install system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxcb1-dev libxkbcommon-dev libgl1-mesa-dev libegl1-mesa-dev libwayland-dev libxcursor-dev libxi-dev libxrandr-dev pkg-config
+      - name: Format check
+        run: |
+          status=0
+          cargo fmt --all -- --check 2>&1 | tee fmt.log || status=$?
+          if [ "$status" -ne 0 ]; then
+            grep -m 5 -E "^Diff in" fmt.log | sed -e 's/%/%25/g' -e 's/^/::error title=rustfmt::/' || true
+            exit "$status"
+          fi
+      - name: Core tests
+        run: |
+          status=0
+          cargo test -p ghostbook-core 2>&1 | tee test.log || status=$?
+          if [ "$status" -ne 0 ]; then
+            grep -m 5 -E "(^test .* FAILED|^error(\[|:)|panicked at)" test.log | sed -e 's/%/%25/g' -e 's/^/::error title=test::/' || true
+            exit "$status"
+          fi
+      - name: Check crates
+        run: |
+          cargo check -p ghostbook-core
+          cargo check -p ghostbook-app

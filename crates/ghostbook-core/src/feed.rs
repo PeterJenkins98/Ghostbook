@@ -23,11 +23,13 @@ impl FeedEngine {
 
     pub fn set_posts(&mut self, posts: Vec<Post>) {
         self.posts = posts;
-        self.posts.sort_by(|a, b| b.created_time.cmp(&a.created_time));
+        self.posts
+            .sort_by(|a, b| b.created_time.cmp(&a.created_time));
     }
 
     pub fn refresh(&mut self) {
-        self.posts.sort_by(|a, b| b.created_time.cmp(&a.created_time));
+        self.posts
+            .sort_by(|a, b| b.created_time.cmp(&a.created_time));
     }
 
     pub fn page(&self, page: usize, page_size: usize) -> FeedPage {
@@ -39,7 +41,12 @@ impl FeedEngine {
         } else {
             Vec::new()
         };
-        FeedPage { posts, total, page, page_size }
+        FeedPage {
+            posts,
+            total,
+            page,
+            page_size,
+        }
     }
 
     pub fn search(&self, query: &str) -> Vec<Post> {
@@ -47,7 +54,11 @@ impl FeedEngine {
     }
 
     pub fn filter_by_author(&self, author_id: &str) -> Vec<Post> {
-        self.posts.iter().filter(|p| p.author.id == author_id).cloned().collect()
+        self.posts
+            .iter()
+            .filter(|p| p.author.id == author_id)
+            .cloned()
+            .collect()
     }
 
     pub fn grouped(&self) -> Vec<(String, Vec<Post>)> {

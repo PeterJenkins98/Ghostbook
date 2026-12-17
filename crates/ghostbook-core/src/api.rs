@@ -118,7 +118,9 @@ impl GraphApiClient {
         if let Some(err) = resp.error {
             return Err(CoreError::Api(format!(
                 "Facebook API error{}: {}",
-                err.error_type.map(|t| format!(" ({t})")).unwrap_or_default(),
+                err.error_type
+                    .map(|t| format!(" ({t})"))
+                    .unwrap_or_default(),
                 err.message
             )));
         }
@@ -160,15 +162,18 @@ fn map_graph_post(g: GraphPost) -> Post {
         .map(|dt| dt.with_timezone(&Utc))
         .unwrap_or_else(|_| Utc::now());
 
-    let author = g.from.map(|f| Author {
-        id: f.id,
-        name: f.name,
-        profile_url: None,
-    }).unwrap_or(Author {
-        id: "unknown".to_string(),
-        name: "Unknown".to_string(),
-        profile_url: None,
-    });
+    let author = g
+        .from
+        .map(|f| Author {
+            id: f.id,
+            name: f.name,
+            profile_url: None,
+        })
+        .unwrap_or(Author {
+            id: "unknown".to_string(),
+            name: "Unknown".to_string(),
+            profile_url: None,
+        });
 
     let attachments = g
         .attachments

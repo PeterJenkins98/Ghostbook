@@ -21,11 +21,22 @@ A free and open-source (MIT), read-only, time-based Facebook feed client written
 
 ## Quick start (Linux / BSD)
 
+Download `ghostbook_0.1.2_amd64.deb` from the [Releases](https://github.com/PeterJenkins98/Ghostbook/releases) page, then:
+
+```bash
+sudo dpkg -i ghostbook_0.1.2_amd64.deb
+ghostbook-app   # or launch "Ghostbook" from your app menu
+```
+
+Or build from source:
+
 ```bash
 git clone https://github.com/PeterJenkins98/Ghostbook.git
 cd Ghostbook
 cargo run -p ghostbook-app
 ```
+
+A `.deb` is produced by CI on every `v*` tag (`.github/workflows/deb.yml`).
 
 ## Android
 
@@ -33,11 +44,11 @@ Ghostbook is built with `egui`/`eframe` (winit) so the same Rust code runs on An
 
 ```bash
 # Install Android NDK + cargo-apk (see docs/ANDROID.md)
-cargo apk build --release -p ghostbook-app
-# APK lands in target/android/artifacts/
+cargo apk build --release --lib -p ghostbook-app
+# APK lands in target/release/apk/
 ```
 
-CI builds an unsigned release APK on every tag (`.github/workflows/android.yml`). Only Android is published as a release for now; Linux/BSD builds are available via `cargo build` but not released.
+CI builds a release APK on every tag (`.github/workflows/android.yml`) and attaches it to the GitHub Release. Only Android and Debian packages are published as releases for now; other platforms build from source via `cargo build`.
 
 ## Getting a Graph API token
 
@@ -60,9 +71,10 @@ Cargo.toml                  # workspace
 crates/
   ghostbook-core/           # feed, follows, search, backup import, Graph API client
   ghostbook-app/            # egui UI (Linux/BSD/Android)
-android/                    # Android manifest + notes
+android/                    # Android manifest reference (cargo-apk generates its own)
 docs/                       # build docs
-.github/workflows/          # CI (Android release only)
+packaging/                  # .deb layout + build script
+.github/workflows/          # CI (Linux), Android release, Debian package
 ```
 
 ## License

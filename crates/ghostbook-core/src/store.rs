@@ -37,7 +37,11 @@ impl AppStore {
         std::fs::create_dir_all(&data_dir)?;
         let settings = Self::load_settings(&data_dir)?;
         let follows = FollowsStore::load(&data_dir.join("follows.json"))?;
-        Ok(Self { settings, follows, data_dir })
+        Ok(Self {
+            settings,
+            follows,
+            data_dir,
+        })
     }
 
     pub fn data_dir() -> PathBuf {

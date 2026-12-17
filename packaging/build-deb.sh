@@ -33,6 +33,6 @@ install -m 644 packaging/deb/DEBIAN/control "$STAGE/DEBIAN/control"
 chmod 755 "$STAGE/DEBIAN"
 
 echo "==> Building .deb…"
-dpkg-deb --build --root-owner-group "$STAGE" ghostbook_0.1.0_amd64.deb
-echo "Done: ghostbook_0.1.0_amd64.deb"
-ls -lh ghostbook_0.1.0_amd64.deb
+dpkg-deb --build --root-owner-group "$STAGE" ghostbook_0.1.2_amd64.deb
+echo "Done: ghostbook_0.1.2_amd64.deb"
+ls -lh ghostbook_0.1.2_amd64.deb

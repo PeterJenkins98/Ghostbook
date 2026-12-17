@@ -29,7 +29,9 @@ pub struct FollowsStore {
 
 impl FollowsStore {
     pub fn new() -> Self {
-        Self { follows: Vec::new() }
+        Self {
+            follows: Vec::new(),
+        }
     }
 
     pub fn add(&mut self, follow: Follow) -> bool {

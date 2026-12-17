@@ -18,8 +18,8 @@ pub use api::GraphApiClient;
 pub use backup::{import_backup_zip, ImportReport};
 pub use feed::{FeedEngine, FeedPage};
 pub use follows::{Follow, FollowsStore};
-pub use models::{Post, Author};
-pub use search::{search_posts, search_follows};
+pub use models::{Author, Post};
+pub use search::{search_follows, search_posts};
 pub use store::AppStore;
 
 use thiserror::Error;
