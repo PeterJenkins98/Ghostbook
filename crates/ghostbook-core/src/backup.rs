@@ -116,6 +116,8 @@ fn parse_follow_json(content: &str) -> Vec<Follow> {
         for list in [root.friends, root.followers, root.following, root.pages, root.subscriptions]
             .into_iter()
             .flatten()
+            .into_iter()
+            .flatten()
         {
             if let Some(f) = entry_to_follow(list) {
                 out.push(f);

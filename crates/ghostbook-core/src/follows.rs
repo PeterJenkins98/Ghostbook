@@ -14,7 +14,7 @@ pub struct Follow {
     pub source: FollowSource,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash, Default)]
 pub enum FollowSource {
     #[default]
     Manual,

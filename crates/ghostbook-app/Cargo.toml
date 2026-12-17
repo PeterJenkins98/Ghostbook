@@ -7,8 +7,8 @@ description = "Ghostbook read-only Facebook feed client (egui)"
 
 [dependencies]
 ghostbook-core = { path = "../ghostbook-core" }
-eframe = "0.29"
-egui = "0.29"
+eframe = "0.28"
+egui = "0.28"
 chrono = { version = "0.4", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

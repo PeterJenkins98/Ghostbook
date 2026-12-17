@@ -284,9 +284,9 @@ impl GhostbookApp {
     }
 
     fn post_card(&mut self, ui: &mut egui::Ui, post: &Post) {
-        egui::Frame::new()
+        egui::Frame::none()
             .fill(egui::Color32::from_rgb(30, 30, 36))
-            .rounding(egui::CornerRadius::same(10))
+            .rounding(egui::Rounding::same(10))
             .inner_margin(egui::Margin::same(12))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
