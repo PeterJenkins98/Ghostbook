@@ -199,7 +199,7 @@ impl eframe::App for GhostbookApp {
             });
         });
 
-        egui::CentralPanel::show(ctx, |ui| match self.tab {
+        egui::CentralPanel::default().show(ctx, |ui| match self.tab {
             Tab::Feed => self.show_feed(ui),
             Tab::Follows => self.show_follows(ui),
             Tab::Settings => self.show_settings(ui),
@@ -226,7 +226,7 @@ impl GhostbookApp {
             }
         });
 
-        if let Some(author) = &self.selected_author {
+        if let Some(author) = self.selected_author.clone() {
             ui.horizontal(|ui| {
                 ui.label(format!("Filtering by author: {author}"));
                 if ui.small_button("Clear filter").clicked() {
@@ -255,8 +255,7 @@ impl GhostbookApp {
         }
 
         // Group by day for time-based feed
-        let mut grouped: Vec<(String, Vec<Post>)> = Vec::new();
-        {
+        let grouped: Vec<(String, Vec<Post>)> = {
             use std::collections::BTreeMap;
             let mut map: BTreeMap<String, Vec<Post>> = BTreeMap::new();
             for p in &posts {
@@ -268,8 +267,8 @@ impl GhostbookApp {
                 let max_b = b.1.iter().map(|p| p.created_time).max();
                 max_b.cmp(&max_a)
             });
-            grouped = g;
-        }
+            g
+        };
 
         egui::ScrollArea::vertical()
             .auto_shrink([false; 2])
@@ -294,8 +293,8 @@ impl GhostbookApp {
     fn post_card(&mut self, ui: &mut egui::Ui, post: &Post) {
         egui::Frame::none()
             .fill(egui::Color32::from_rgb(30, 30, 36))
-            .rounding(egui::Rounding::same(10))
-            .inner_margin(egui::Margin::same(12))
+            .rounding(egui::Rounding::same(10.0))
+            .inner_margin(egui::Margin::same(12.0))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     // Avatar placeholder with initials

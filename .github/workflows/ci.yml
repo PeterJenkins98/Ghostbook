@@ -8,6 +8,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@1.85.1
+        with:
+          components: rustfmt
       - name: Install system deps
         run: |
           sudo apt-get update
@@ -17,7 +19,7 @@ jobs:
           set -o pipefail
           cargo fmt --all -- --check 2>&1 | tee fmt.log || status=$?
           if [ "${status:-0}" -ne 0 ]; then
-            grep -m 5 -E "^Diff in" fmt.log | sed -e 's/%/%25/g' -e 's/^/::error title=rustfmt::/' || true
+            grep -m 5 -E "^(error|Diff in)" fmt.log | sed -e 's/%/%25/g' -e 's/^/::error title=rustfmt::/' || true
             exit "$status"
           fi
       - name: Core tests
