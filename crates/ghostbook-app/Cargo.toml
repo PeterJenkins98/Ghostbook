@@ -31,6 +31,12 @@ build_targets = [
     "x86_64-linux-android",
 ]
 
+[package.metadata.android.sdk]
+# cargo-apk's default (min(highest, 30)) points at android-30, which modern
+# CI runner images no longer ship; install + target a platform they do have.
+target_sdk_version = 34
+min_sdk_version = 24
+
 [package.metadata.android.application]
 label = "Ghostbook"
 theme = "@android:style/Theme.DeviceDefault.NoActionBar"

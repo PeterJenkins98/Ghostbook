@@ -26,16 +26,23 @@ jobs:
           fi
       - name: Stage and build .deb
         run: |
-          STAGE=packaging/deb
-          mkdir -p "$STAGE/usr/bin" "$STAGE/usr/share/applications" "$STAGE/usr/share/icons/hicolor/256x256/apps" "$STAGE/usr/share/doc/ghostbook"
-          install -m 755 target/release/ghostbook-app "$STAGE/usr/bin/ghostbook-app"
-          install -m 644 packaging/deb/usr/share/applications/ghostbook.desktop "$STAGE/usr/share/applications/ghostbook.desktop"
-          python3 -c "import base64;open('$STAGE/usr/share/icons/hicolor/256x256/apps/ghostbook.png','wb').write(base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII='))"
-          install -m 644 README.md "$STAGE/usr/share/doc/ghostbook/README.md"
-          install -m 644 LICENSE "$STAGE/usr/share/doc/ghostbook/LICENSE"
-          dpkg-deb --build --root-owner-group "$STAGE" ghostbook_0.1.2_amd64.deb
-          dpkg-deb --info ghostbook_0.1.2_amd64.deb
-          ls -lh ghostbook_0.1.2_amd64.deb
+          set -o pipefail
+          status=0
+          {
+            STAGE=packaging/deb
+            mkdir -p "$STAGE/usr/bin" "$STAGE/usr/share/applications" "$STAGE/usr/share/icons/hicolor/256x256/apps" "$STAGE/usr/share/doc/ghostbook"
+            install -m 755 target/release/ghostbook-app "$STAGE/usr/bin/ghostbook-app"
+            python3 -c "import base64;open('$STAGE/usr/share/icons/hicolor/256x256/apps/ghostbook.png','wb').write(base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII='))"
+            install -m 644 README.md "$STAGE/usr/share/doc/ghostbook/README.md"
+            install -m 644 LICENSE "$STAGE/usr/share/doc/ghostbook/LICENSE"
+            dpkg-deb --build --root-owner-group "$STAGE" ghostbook_0.1.2_amd64.deb
+            dpkg-deb --info ghostbook_0.1.2_amd64.deb
+            ls -lh ghostbook_0.1.2_amd64.deb
+          } 2>&1 | tee stage.log || status=$?
+          if [ "$status" -ne 0 ]; then
+            tail -n 5 stage.log | sed -e 's/%/%25/g' -e 's/^/::error title=deb stage::/' || true
+            exit "$status"
+          fi
       - name: Upload .deb artifact
         uses: actions/upload-artifact@v4
         with:

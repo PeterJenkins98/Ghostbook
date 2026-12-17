@@ -31,6 +31,24 @@ jobs:
               echo "Using preinstalled NDK: $NDK_DIR"
             fi
           fi
+      - name: Install SDK platform android-34
+        # cargo-apk targets android-34 (see Cargo.toml metadata); runner images
+        # only ship recent platforms, so install the one we need.
+        run: |
+          SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          SM="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SM" ]; then
+            SM=$(ls "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1 || true)
+          fi
+          if [ -z "$SM" ]; then
+            echo "::error title=sdkmanager::sdkmanager not found under $SDK/cmdline-tools"
+            exit 1
+          fi
+          yes | "$SM" --sdk_root="$SDK" "platforms;android-34" || {
+            echo "::error title=sdkmanager::failed to install platforms;android-34"
+            exit 1
+          }
+          ls "$SDK/platforms"
       - name: Install cargo-apk
         run: cargo install cargo-apk --version 0.10.0 --locked
       - name: Create release keystore
