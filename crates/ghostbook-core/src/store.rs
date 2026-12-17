@@ -1,0 +1,81 @@
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::follows::FollowsStore;
+use crate::Result;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AppSettings {
+    #[serde(default)]
+    pub access_token: String,
+    #[serde(default)]
+    pub feed_limit: u32,
+    #[serde(default)]
+    pub page_size: usize,
+}
+
+impl AppSettings {
+    pub fn default_with_defaults() -> Self {
+        Self {
+            access_token: String::new(),
+            feed_limit: 50,
+            page_size: 20,
+        }
+    }
+}
+
+pub struct AppStore {
+    pub settings: AppSettings,
+    pub follows: FollowsStore,
+    pub data_dir: PathBuf,
+}
+
+impl AppStore {
+    pub fn new() -> Result<Self> {
+        let data_dir = Self::data_dir();
+        std::fs::create_dir_all(&data_dir)?;
+        let settings = Self::load_settings(&data_dir)?;
+        let follows = FollowsStore::load(&data_dir.join("follows.json"))?;
+        Ok(Self { settings, follows, data_dir })
+    }
+
+    pub fn data_dir() -> PathBuf {
+        if let Some(mut p) = dirs::data_dir() {
+            p.push("ghostbook");
+            p
+        } else {
+            PathBuf::from(".ghostbook")
+        }
+    }
+
+    fn load_settings(dir: &PathBuf) -> Result<AppSettings> {
+        let path = dir.join("settings.json");
+        if !path.exists() {
+            return Ok(AppSettings::default_with_defaults());
+        }
+        let data = std::fs::read_to_string(&path)?;
+        if data.trim().is_empty() {
+            return Ok(AppSettings::default_with_defaults());
+        }
+        let s: AppSettings = serde_json::from_str(&data)?;
+        Ok(s)
+    }
+
+    pub fn save_settings(&self) -> Result<()> {
+        let path = self.data_dir.join("settings.json");
+        let json = serde_json::to_string_pretty(&self.settings)?;
+        std::fs::write(&path, json)?;
+        Ok(())
+    }
+
+    pub fn save_follows(&self) -> Result<()> {
+        self.follows.save(&self.data_dir.join("follows.json"))
+    }
+
+    pub fn save_all(&self) -> Result<()> {
+        self.save_settings()?;
+        self.save_follows()?;
+        Ok(())
+    }
+}

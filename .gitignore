@@ -1,0 +1,10 @@
+/target
+/target/android
+*.apk
+*.aab
+*.keystore
+*.jks
+ghostbook_deploy_key
+ghostbook_deploy_key.pub
+.ghostbook/
+.DS_Store
