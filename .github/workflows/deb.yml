@@ -17,10 +17,11 @@ jobs:
           sudo apt-get install -y libx11-dev libxcb1-dev libxkbcommon-dev libgl1-mesa-dev libegl1-mesa-dev libwayland-dev libxcursor-dev libxi-dev libxrandr-dev pkg-config dpkg-dev
       - name: Build release binary
         run: |
+          set -o pipefail
           status=0
           cargo build --release -p ghostbook-app 2>&1 | tee build.log || status=$?
           if [ "$status" -ne 0 ]; then
-            grep -m 5 -E "^(error(\[|:)|Error: )" build.log | sed -e 's/%/%25/g' -e 's/^/::error title=cargo build::/' || true
+            grep -m 8 -E "^(error(\[|:)|Error: )" build.log | sed -e 's/%/%25/g' -e 's/^/::error title=cargo build::/' || true
             exit "$status"
           fi
       - name: Stage and build .deb

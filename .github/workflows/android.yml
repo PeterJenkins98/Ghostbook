@@ -33,25 +33,50 @@ jobs:
           fi
       - name: Install cargo-apk
         run: cargo install cargo-apk --version 0.10.0 --locked
+      - name: Create release keystore
+        # cargo-apk refuses to sign --release builds without a keystore;
+        # generate a standard debug-style keystore for sideloading.
+        run: |
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair -keystore "$HOME/.android/debug.keystore" \
+              -storepass android -keypass android -alias androiddebugkey \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          echo "CARGO_APK_RELEASE_KEYSTORE=$HOME/.android/debug.keystore" >> "$GITHUB_ENV"
+          echo "CARGO_APK_RELEASE_KEYSTORE_PASSWORD=android" >> "$GITHUB_ENV"
       - name: Build release APK
         run: |
+          set -o pipefail
           status=0
           cargo apk build --release --lib -p ghostbook-app 2>&1 | tee apk.log || status=$?
           if [ "$status" -ne 0 ]; then
-            grep -m 5 -E "^(error(\[|:)|Error: |panic)" apk.log | sed -e 's/%/%25/g' -e 's/^/::error title=cargo apk::/' || true
+            grep -m 8 -E "^(error(\[|:)|Error: |panic)" apk.log | sed -e 's/%/%25/g' -e 's/^/::error title=cargo apk::/' || true
             exit "$status"
           fi
-      - name: Show APK output
-        run: find target -name "*.apk" -ls || true
+      - name: Locate APK output
+        run: |
+          found=$(find . -name "*.apk" -not -path "./.git/*" | head -20)
+          if [ -z "$found" ]; then
+            echo "::error title=apk search::no .apk file was produced"
+            exit 1
+          fi
+          echo "$found" | while IFS= read -r f; do
+            echo "::notice title=apk found::$f"
+          done
+          mkdir -p dist
+          echo "$found" | while IFS= read -r f; do cp "$f" dist/; done
+          ls -la dist/
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: ghostbook-android-apk
-          path: target/**/*.apk
+          path: dist/*.apk
           if-no-files-found: error
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: target/**/*.apk
+          files: dist/*.apk
           generate_release_notes: true
