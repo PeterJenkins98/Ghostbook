@@ -28,6 +28,9 @@ sudo dpkg -i ghostbook_0.1.2_amd64.deb
 ghostbook-app   # or launch "Ghostbook" from your app menu
 ```
 
+Requirements: `libc6 >= 2.39` (Debian 13, Ubuntu 24.04, or newer) plus the
+X11/Wayland libraries listed in the package — `apt` resolves those automatically.
+
 Or build from source:
 
 ```bash

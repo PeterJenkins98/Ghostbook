@@ -7,7 +7,11 @@ on:
 
 jobs:
   build-deb:
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest moved to 26.04 (glibc 2.43) in Nov 2026, which made
+    # the shipped .deb require GLIBC_2.43 while control declared >= 2.34 — the
+    # package then crashed on Debian 13 / Ubuntu 24.04. 24.04 keeps the floor at
+    # GLIBC_2.39; the guard step below enforces control ↔ binary consistency.
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
@@ -26,6 +30,23 @@ jobs:
             grep -m 8 -E "^(error(\[|:)|Error: )" build.log | sed -e 's/%/%25/g' -e 's/^/::error title=cargo build::/' || true
             exit "$status"
           fi
+      - name: Verify glibc floor matches control Depends
+        # The binary's highest required GLIBC symbol version must be covered by
+        # the declared `libc6 (>= X)` — catches runner-image drift that would
+        # otherwise ship a .deb which installs fine and then fails at launch.
+        run: |
+          MAXV=$(objdump -T target/release/ghostbook-app | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1 | sed 's/^GLIBC_//')
+          DECL=$(sed -n 's/.*libc6 (>= \([0-9.]*\)).*/\1/p' packaging/deb/DEBIAN/control)
+          echo "binary requires GLIBC_$MAXV ; control declares libc6 (>= $DECL)"
+          if [ -z "$DECL" ]; then
+            echo "::error title=glibc guard::no 'libc6 (>= X)' found in packaging/deb/DEBIAN/control"
+            exit 1
+          fi
+          if [ "$(printf '%s\n%s\n' "$DECL" "$MAXV" | sort -uV | tail -1)" != "$DECL" ]; then
+            echo "::error title=glibc guard::binary needs GLIBC_$MAXV but control declares libc6 (>= $DECL) — update packaging/deb/DEBIAN/control"
+            exit 1
+          fi
+          echo "OK: GLIBC_$MAXV covered by declared libc6 (>= $DECL)"
       - name: Stage and build .deb
         run: |
           set -o pipefail
@@ -34,7 +55,7 @@ jobs:
             STAGE=packaging/deb
             mkdir -p "$STAGE/usr/bin" "$STAGE/usr/share/applications" "$STAGE/usr/share/icons/hicolor/256x256/apps" "$STAGE/usr/share/doc/ghostbook"
             install -m 755 target/release/ghostbook-app "$STAGE/usr/bin/ghostbook-app"
-            python3 -c "import base64;open('$STAGE/usr/share/icons/hicolor/256x256/apps/ghostbook.png','wb').write(base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII='))"
+            install -m 644 packaging/ghostbook.png "$STAGE/usr/share/icons/hicolor/256x256/apps/ghostbook.png"
             install -m 644 README.md "$STAGE/usr/share/doc/ghostbook/README.md"
             install -m 644 LICENSE "$STAGE/usr/share/doc/ghostbook/LICENSE"
             dpkg-deb --build --root-owner-group "$STAGE" ghostbook_0.1.2_amd64.deb

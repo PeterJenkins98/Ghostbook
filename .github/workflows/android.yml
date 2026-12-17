@@ -53,19 +53,43 @@ jobs:
           ls "$SDK/platforms"
       - name: Install cargo-apk
         run: cargo install cargo-apk --version 0.10.0 --locked
-      - name: Create release keystore
-        # cargo-apk refuses to sign --release builds without a keystore;
-        # generate a standard debug-style keystore for sideloading.
+      - name: Configure release signing
+        # Prefer the stable release keystore from repository secrets so every
+        # release is signed with the SAME key (APK upgrades require it).
+        # Falls back to an ephemeral key so builds stay green before the
+        # secrets exist — see docs/SIGNING.md.
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
-          mkdir -p "$HOME/.android"
-          if [ ! -f "$HOME/.android/debug.keystore" ]; then
-            keytool -genkeypair -keystore "$HOME/.android/debug.keystore" \
-              -storepass android -keypass android -alias androiddebugkey \
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASSWORD" ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/ghostbook-release.jks"
+            if [ ! -s "$RUNNER_TEMP/ghostbook-release.jks" ]; then
+              echo "::error title=signing::ANDROID_KEYSTORE_BASE64 did not decode to a keystore"
+              exit 1
+            fi
+            keytool -list -keystore "$RUNNER_TEMP/ghostbook-release.jks" \
+              -storepass "$KEYSTORE_PASSWORD" > /dev/null 2>&1 || {
+                echo "::error title=signing::keystore or password invalid (keytool could not open it)"
+                exit 1
+              }
+            {
+              echo "CARGO_APK_RELEASE_KEYSTORE=$RUNNER_TEMP/ghostbook-release.jks"
+              echo "CARGO_APK_RELEASE_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+            } >> "$GITHUB_ENV"
+            echo "::notice title=signing::signing with the repository-secret release keystore"
+          else
+            echo "::warning title=signing::repository secrets not configured — using an EPHEMERAL key (future installs will not upgrade over it). Add ANDROID_KEYSTORE_BASE64 + ANDROID_KEYSTORE_PASSWORD — see docs/SIGNING.md"
+            mkdir -p "$HOME/.android"
+            keytool -genkeypair -keystore "$HOME/.android/ghostbook-ephemeral.jks" \
+              -storepass android -keypass android -alias ghostbook \
               -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+              -dname "CN=Ghostbook (ephemeral),O=Ghostbook,C=US"
+            {
+              echo "CARGO_APK_RELEASE_KEYSTORE=$HOME/.android/ghostbook-ephemeral.jks"
+              echo "CARGO_APK_RELEASE_KEYSTORE_PASSWORD=android"
+            } >> "$GITHUB_ENV"
           fi
-          echo "CARGO_APK_RELEASE_KEYSTORE=$HOME/.android/debug.keystore" >> "$GITHUB_ENV"
-          echo "CARGO_APK_RELEASE_KEYSTORE_PASSWORD=android" >> "$GITHUB_ENV"
       - name: Build release APK
         run: |
           set -o pipefail
