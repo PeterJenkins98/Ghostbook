@@ -34,6 +34,34 @@ gh secret set ANDROID_KEYSTORE_PASSWORD --repo PeterJenkins98/Ghostbook \
   --body "fe91c20e40c51a23a03a82be275e6240"
 ```
 
+## Why only 2 secrets when Android templates usually use 4?
+
+The common four-secret pattern (`keystore`, `store password`, `key alias`,
+`key password`) is for pipelines that call `apksigner` directly with all four
+flags. Ghostbook signs through **cargo-apk 0.10 → ndk-build → apksigner**, and
+that chain accepts exactly two inputs — verified from the tool sources:
+
+- cargo-apk reads only `CARGO_APK_RELEASE_KEYSTORE` (file path) and
+  `CARGO_APK_RELEASE_KEYSTORE_PASSWORD`. There is no alias or key-password
+  parameter to set.
+- ndk-build runs: `apksigner sign --ks <path> --ks-pass pass:<pw> <apk>` —
+  **no `--ks-key-alias`, no `--key-pass`**.
+
+Two invariants make those two inputs sufficient (both hold for this key):
+
+1. **Single key in the keystore** → apksigner auto-selects it without an
+   alias. (`keytool -list` confirms: "Your keystore contains 1 entry".)
+2. **Key password = store password** → with no `--key-pass`, apksigner unlocks
+   the key with the `--ks-pass` value. The keystore is PKCS12, where Java
+   enforces exactly this (keytool ignores a differing `-keypass`).
+
+Both were proven end-to-end: the v0.1.7 release built with this exact code
+path and `apksigner` exited 0.
+
+If the key material is ever replaced (multiple keys, or a JKS with a distinct
+key password), the build would fail at the sign step — that is the signal to
+either keep the invariants or rework signing to call apksigner explicitly.
+
 ## What the CI does
 
 - Secrets present → decodes the keystore, validates it with `keytool -list`,
