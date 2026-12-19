@@ -101,7 +101,7 @@ jobs:
           fi
       - name: Locate APK output
         run: |
-          found=$(find . -name "*.apk" -not -path "./.git/*" | head -20)
+          found=$(find . -name "*.apk" -not -name "*-unaligned.apk" -not -path "./.git/*" | head -20)
           if [ -z "$found" ]; then
             echo "::error title=apk search::no .apk file was produced"
             exit 1

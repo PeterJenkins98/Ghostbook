@@ -22,10 +22,10 @@ A free and open-source (MIT), read-only, time-based Facebook feed client written
 
 ## Quick start (Linux / BSD)
 
-Download `ghostbook_0.1.9_amd64.deb` from the [Releases](https://github.com/PeterJenkins98/Ghostbook/releases) page, then:
+Download `ghostbook_0.1.10_amd64.deb` from the [Releases](https://github.com/PeterJenkins98/Ghostbook/releases) page, then:
 
 ```bash
-sudo dpkg -i ghostbook_0.1.9_amd64.deb
+sudo dpkg -i ghostbook_0.1.10_amd64.deb
 ghostbook-app   # or launch "Ghostbook" from your app menu
 ```
 

@@ -1,3 +1,6 @@
+#[cfg(target_os = "android")]
+mod android_input;
+mod images;
 mod theme;
 
 use std::path::PathBuf;
@@ -16,6 +19,7 @@ enum Tab {
     Feed,
     Follows,
     Settings,
+    Help,
 }
 
 /// Severity of the last status-bar message (P0-4: errors must not be faint).
@@ -28,6 +32,9 @@ enum StatusKind {
 
 struct GhostbookApp {
     store: AppStore,
+    images: images::Images,
+    #[cfg(target_os = "android")]
+    keyboard_visible: bool,
     feed: FeedEngine,
     tab: Tab,
     search_query: String,
@@ -115,6 +122,9 @@ impl GhostbookApp {
 
         Self {
             store,
+            images: images::Images::default(),
+            #[cfg(target_os = "android")]
+            keyboard_visible: false,
             feed: FeedEngine::new(if public_mode {
                 Vec::new()
             } else {
@@ -278,6 +288,7 @@ impl GhostbookApp {
 
 impl eframe::App for GhostbookApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.images.poll(ctx);
         if let Some(rx) = &self.public_result {
             match rx.try_recv() {
                 Ok((posts, errors)) => {
@@ -344,6 +355,9 @@ impl eframe::App for GhostbookApp {
                     if refresh.hovered() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
+                    if tab(ui, self.tab == Tab::Help, "Help") {
+                        self.tab = Tab::Help;
+                    }
                     if tab(ui, self.tab == Tab::Settings, "Settings") {
                         self.tab = Tab::Settings;
                     }
@@ -376,7 +390,20 @@ impl eframe::App for GhostbookApp {
             Tab::Feed => self.show_feed(ui),
             Tab::Follows => self.show_follows(ui),
             Tab::Settings => self.show_settings(ui),
+            Tab::Help => self.show_help(ui),
         });
+        #[cfg(target_os = "android")]
+        {
+            let focused = ctx.wants_keyboard_input();
+            if focused != self.keyboard_visible {
+                self.keyboard_visible = focused;
+                if focused {
+                    android_input::show_keyboard();
+                } else {
+                    android_input::hide_keyboard();
+                }
+            }
+        }
     }
 }
 
@@ -391,12 +418,17 @@ impl GhostbookApp {
                         .size(12.0)
                         .color(theme::TEXT_SECONDARY),
                 );
-                let resp = ui.add(
-                    egui::TextEdit::singleline(&mut self.search_query)
-                        .frame(false)
-                        .hint_text("Search posts, authors…")
-                        .desired_width(f32::INFINITY),
-                );
+                let resp = {
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut self.search_query)
+                            .frame(false)
+                            .hint_text("Search posts, authors…")
+                            .desired_width(f32::INFINITY),
+                    );
+                    #[cfg(target_os = "android")]
+                    android_input::paste_menu(&response, &mut self.search_query);
+                    response
+                };
                 if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                     self.search_query.clear();
                 }
@@ -559,11 +591,16 @@ impl GhostbookApp {
 
                     if !post.attachments.is_empty() {
                         for att in &post.attachments {
+                            if att.media_type.as_deref() == Some("photo") {
+                                if let Some(url) = &att.url {
+                                    self.images.show(ui, url);
+                                }
+                            }
                             if let Some(title) = &att.title {
                                 ui.label(theme::caption(format!("{G_ATTACH} {title}")));
                             }
                             if let Some(url) = &att.url {
-                                ui.hyperlink(url);
+                                ui.hyperlink_to("Open attachment", url);
                             }
                         }
                     }
@@ -606,11 +643,16 @@ impl GhostbookApp {
         // Import row: stacks on narrow windows instead of overflowing (P0-2).
         let narrow = ui.available_width() < 420.0;
         if narrow {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.import_path)
-                    .hint_text("/path/to/facebook-backup.zip")
-                    .desired_width(f32::INFINITY),
-            );
+            {
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut self.import_path)
+                        .hint_text("/path/to/facebook-backup.zip")
+                        .desired_width(f32::INFINITY),
+                );
+                #[cfg(target_os = "android")]
+                android_input::paste_menu(&response, &mut self.import_path);
+                response
+            };
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if ui.button(format!("{G_IMPORT} Import backup zip")).clicked() {
@@ -623,11 +665,16 @@ impl GhostbookApp {
             });
         } else {
             ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.import_path)
-                        .hint_text("/path/to/facebook-backup.zip")
-                        .desired_width(f32::INFINITY),
-                );
+                {
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut self.import_path)
+                            .hint_text("/path/to/facebook-backup.zip")
+                            .desired_width(f32::INFINITY),
+                    );
+                    #[cfg(target_os = "android")]
+                    android_input::paste_menu(&response, &mut self.import_path);
+                    response
+                };
                 if ui.button(format!("{G_IMPORT} Import backup zip")).clicked() {
                     self.import_backup();
                 }
@@ -652,24 +699,47 @@ impl GhostbookApp {
         ui.add_space(4.0);
         let narrow = ui.available_width() < 480.0;
         if narrow {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.new_follow_id)
-                    .hint_text("Page username or URL"),
-            );
-            ui.add(egui::TextEdit::singleline(&mut self.new_follow_name).hint_text("Display name"));
+            {
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut self.new_follow_id)
+                        .hint_text("Page username or URL"),
+                );
+                #[cfg(target_os = "android")]
+                android_input::paste_menu(&response, &mut self.new_follow_id);
+                response
+            };
+            {
+                let response = ui.add(
+                    egui::TextEdit::singleline(&mut self.new_follow_name).hint_text("Display name"),
+                );
+                #[cfg(target_os = "android")]
+                android_input::paste_menu(&response, &mut self.new_follow_name);
+                response
+            };
             ui.add_space(6.0);
             if ui.button(format!("{G_ADD} Add")).clicked() {
                 self.add_manual_follow();
             }
         } else {
             ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.new_follow_id)
-                        .hint_text("Page username or URL"),
-                );
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.new_follow_name).hint_text("Display name"),
-                );
+                {
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut self.new_follow_id)
+                            .hint_text("Page username or URL"),
+                    );
+                    #[cfg(target_os = "android")]
+                    android_input::paste_menu(&response, &mut self.new_follow_id);
+                    response
+                };
+                {
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut self.new_follow_name)
+                            .hint_text("Display name"),
+                    );
+                    #[cfg(target_os = "android")]
+                    android_input::paste_menu(&response, &mut self.new_follow_name);
+                    response
+                };
                 if ui.button(format!("{G_ADD} Add")).clicked() {
                     self.add_manual_follow();
                 }
@@ -686,12 +756,17 @@ impl GhostbookApp {
                         .size(12.0)
                         .color(theme::TEXT_SECONDARY),
                 );
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.follows_query)
-                        .frame(false)
-                        .hint_text("Search follows…")
-                        .desired_width(f32::INFINITY),
-                );
+                {
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut self.follows_query)
+                            .frame(false)
+                            .hint_text("Search follows…")
+                            .desired_width(f32::INFINITY),
+                    );
+                    #[cfg(target_os = "android")]
+                    android_input::paste_menu(&response, &mut self.follows_query);
+                    response
+                };
             });
         });
 
@@ -752,6 +827,24 @@ impl GhostbookApp {
             });
     }
 
+    fn show_help(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.heading("Help");
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new("Follow public pages").strong());
+            ui.label("Open Follows. Enter a Facebook page username or page URL and a display name, then tap Add. Return to Feed and tap Refresh to load recent public posts. No Facebook login is needed. Search filters the loaded posts; tap an author to filter by page.");
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new("Import a Facebook backup").strong());
+            ui.label("In Facebook, open Accounts Center → Your information and permissions → Download your information. Request your information in JSON format, including friends and followers / pages. Download the resulting ZIP; do not extract it. In Ghostbook, open Follows, enter the ZIP file’s full local path, and tap Import backup zip. Imported entries are saved locally. Android currently requires a readable filesystem path; a Files app document URI is not supported.");
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new("Android typing and paste").strong());
+            ui.label("Tap a text field to request the keyboard. To paste, long-press a text field and choose Paste. Some Android keyboards and devices may behave differently.");
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new("Settings and limitations").strong());
+            ui.label("Public-page mode loads up to a few recent public posts and only refreshes when requested. Facebook may restrict a page or stop returning posts. To use the official Graph API instead, turn off public-page mode and save an access token. Demo posts are shown in Graph API mode without a token. Ghostbook is read-only.");
+        });
+    }
+
     fn show_settings(&mut self, ui: &mut egui::Ui) {
         ui.heading("Settings");
         ui.add_space(8.0);
@@ -794,7 +887,9 @@ impl GhostbookApp {
             let field = egui::TextEdit::singleline(&mut self.token_input)
                 .password(!self.show_token)
                 .desired_width(f32::INFINITY);
-            ui.add(field);
+            let response = ui.add(field);
+            #[cfg(target_os = "android")]
+            android_input::paste_menu(&response, &mut self.token_input);
             if ui
                 .button(if self.show_token { "Hide" } else { "Show" })
                 .clicked()
@@ -835,7 +930,7 @@ impl GhostbookApp {
         ui.add(
             egui::Label::new(
                 egui::RichText::new(
-                    "Ghostbook 0.1.9 — MIT licensed, read-only, time-based feed. \
+                    "Ghostbook 0.1.10 — MIT licensed, read-only, time-based feed. \
                      Linux / BSD / Android. Data stays on your device.",
                 )
                 .size(11.0)
@@ -845,6 +940,9 @@ impl GhostbookApp {
         );
         ui.collapsing("Third-party license: T-Post", |ui| {
             ui.label(include_str!("../../../docs/third-party/T-Post-LICENSE"));
+        });
+        ui.collapsing("Third-party license: egui-winit", |ui| {
+            ui.label(include_str!("../../../vendor/egui-winit/LICENSE-MIT"));
         });
         ui.label(theme::caption(format!(
             "Data folder: {}",
@@ -880,6 +978,7 @@ pub fn run() -> eframe::Result<()> {
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
     use winit::platform::android::EventLoopBuilderExtAndroid;
 
+    android_input::init(app.clone());
     let mut options = native_options();
     options.event_loop_builder = Some(Box::new(move |builder| {
         builder.with_android_app(app);

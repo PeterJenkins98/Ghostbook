@@ -13,3 +13,7 @@ repository = "https://github.com/PeterJenkins98/Ghostbook"
 opt-level = 2
 lto = false
 codegen-units = 16
+
+# Android NativeActivity needs logical-key text when winit supplies no `text`.
+[patch.crates-io]
+egui-winit = { path = "vendor/egui-winit" }
