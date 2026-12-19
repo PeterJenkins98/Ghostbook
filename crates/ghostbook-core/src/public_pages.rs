@@ -258,8 +258,22 @@ pub fn parse_plugin(html: &str, canonical: &str, follow: &Follow) -> Vec<Post> {
             })
             .map(|u| Attachment {
                 url: Some((*u).to_owned()),
-                media_type: Some("photo".into()),
-                title: Some("Photo".into()),
+                media_type: Some(
+                    if entry.get("attachmentType").and_then(Value::as_str) == Some("video") {
+                        "video_thumbnail"
+                    } else {
+                        "photo"
+                    }
+                    .into(),
+                ),
+                title: Some(
+                    if entry.get("attachmentType").and_then(Value::as_str) == Some("video") {
+                        "Video preview"
+                    } else {
+                        "Photo"
+                    }
+                    .into(),
+                ),
             })
             .collect();
         if text.is_empty() && attachments.is_empty() {
@@ -291,7 +305,9 @@ pub fn parse_plugin(html: &str, canonical: &str, follow: &Follow) -> Vec<Post> {
             permalink: None,
             attachments,
             like_count: None,
-            comment_count: None,
+            comment_count: entry.get("commentCount").and_then(Value::as_u64),
+            reaction_count: entry.get("reactionCount").and_then(Value::as_u64),
+            share_count: entry.get("shareCount").and_then(Value::as_u64),
         });
     }
     posts.sort_by(|a, b| b.created_time.cmp(&a.created_time));
@@ -411,6 +427,8 @@ fn push_post(
         attachments: vec![],
         like_count: None,
         comment_count: None,
+        reaction_count: None,
+        share_count: None,
     });
 }
 
@@ -435,12 +453,20 @@ mod tests {
     }
     #[test]
     fn parses_page_plugin_wrapped_in_javascript() {
-        let html = r#"<script>ServerJS.handle({"require":[["PagePluginV2.react"],[{"constructor":{"__m":"PagePluginV2.react"},"props":{"pageName":"Example Page","timelinePosts":[{"message":"Hello racing","createdTime":1700000000,"photoURL":"https://cdn.example.org/photo.jpg"},{"message":"","createdTime":1699999999,"attachedStory":{"actorName":"Other","message":"Shared news"}}]}}]]});</script>"#;
+        let html = r#"<script>ServerJS.handle({"require":[["PagePluginV2.react"],[{"constructor":{"__m":"PagePluginV2.react"},"props":{"pageName":"Example Page","timelinePosts":[{"message":"Hello racing","createdTime":1700000000,"attachmentType":"video","photoURL":"https://cdn.example.org/photo.jpg","reactionCount":44,"commentCount":0,"shareCount":2},{"message":"","createdTime":1699999999,"attachedStory":{"actorName":"Other","message":"Shared news"}}]}}]]});</script>"#;
         let posts = parse_plugin(html, "https://www.facebook.com/example/", &follow());
         assert_eq!(posts.len(), 2);
         assert_eq!(posts[0].author.name, "Example Page");
         assert_eq!(posts[0].message, "Hello racing");
         assert_eq!(posts[0].attachments.len(), 1);
+        assert_eq!(
+            posts[0].attachments[0].media_type.as_deref(),
+            Some("video_thumbnail")
+        );
+        assert_eq!(posts[0].reaction_count, Some(44));
+        assert_eq!(posts[0].comment_count, Some(0));
+        assert_eq!(posts[0].share_count, Some(2));
+        assert_eq!(posts[1].reaction_count, None);
         assert!(posts[0].permalink.is_none());
         assert_eq!(posts[1].message, "Shared from Other: Shared news");
     }

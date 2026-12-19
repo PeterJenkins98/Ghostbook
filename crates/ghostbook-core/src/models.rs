@@ -23,6 +23,10 @@ pub struct Post {
     pub like_count: Option<u64>,
     #[serde(default)]
     pub comment_count: Option<u64>,
+    #[serde(default)]
+    pub reaction_count: Option<u64>,
+    #[serde(default)]
+    pub share_count: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

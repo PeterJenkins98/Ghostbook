@@ -106,6 +106,21 @@ impl GhostbookApp {
         let mut style = egui::Style::default();
         theme::apply(&mut style);
         cc.egui_ctx.set_style(style);
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.font_data.insert(
+            "noto-emoji-expanded".into(),
+            egui::FontData::from_static(include_bytes!(
+                "../../../assets/fonts/NotoEmoji-Regular.ttf"
+            )),
+        );
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            fonts
+                .families
+                .entry(family)
+                .or_default()
+                .push("noto-emoji-expanded".into());
+        }
+        cc.egui_ctx.set_fonts(fonts);
 
         let store = AppStore::new().unwrap_or_else(|_| {
             // Fallback to in-memory if disk fails (e.g. Android sandbox)
@@ -443,6 +458,20 @@ impl GhostbookApp {
             });
         });
 
+        ui.horizontal(|ui| {
+            ui.label(theme::caption("Sort feed:"));
+            let changed_time = ui
+                .selectable_value(&mut self.store.settings.group_by_page, false, "By time")
+                .changed();
+            let changed_page = ui
+                .selectable_value(&mut self.store.settings.group_by_page, true, "By page")
+                .changed();
+            if changed_time || changed_page {
+                if let Err(e) = self.store.save_settings() {
+                    self.set_status(StatusKind::Error, format!("Could not save feed sort: {e}"));
+                }
+            }
+        });
         if let Some(author) = self.selected_author.clone() {
             ui.horizontal(|ui| {
                 ui.label(theme::caption(format!("Filtering by author: {author}")));
@@ -460,13 +489,15 @@ impl GhostbookApp {
             });
         }
 
-        let posts: Vec<Post> = if !self.search_query.trim().is_empty() {
+        let mut posts: Vec<Post> = if !self.search_query.trim().is_empty() {
             search_posts(&self.feed.posts, &self.search_query)
-        } else if let Some(author_id) = &self.selected_author {
-            self.feed.filter_by_author(author_id)
         } else {
             self.feed.posts.clone()
         };
+        if let Some(author_id) = &self.selected_author {
+            posts.retain(|p| &p.author.id == author_id);
+        }
+        posts.sort_by(|a, b| b.created_time.cmp(&a.created_time));
 
         if posts.is_empty() {
             ui.vertical_centered(|ui| {
@@ -494,20 +525,28 @@ impl GhostbookApp {
             return;
         }
 
-        // Group by day for time-based feed
-        let grouped: Vec<(String, Vec<Post>)> = {
-            use std::collections::BTreeMap;
-            let mut map: BTreeMap<String, Vec<Post>> = BTreeMap::new();
-            for p in &posts {
-                map.entry(p.day_group()).or_default().push(p.clone());
+        // Within each group posts remain newest-first. Pages are alphabetical;
+        // chronological day groups are ordered by their newest post.
+        let grouped: Vec<(String, Vec<Post>)> = if self.store.settings.group_by_page {
+            let mut map: std::collections::BTreeMap<(String, String), Vec<Post>> =
+                std::collections::BTreeMap::new();
+            for p in posts {
+                map.entry((p.author.name.to_lowercase(), p.author.id.clone()))
+                    .or_default()
+                    .push(p);
             }
-            let mut g: Vec<(String, Vec<Post>)> = map.into_iter().collect();
-            g.sort_by(|a, b| {
-                let max_a = a.1.iter().map(|p| p.created_time).max();
-                let max_b = b.1.iter().map(|p| p.created_time).max();
-                max_b.cmp(&max_a)
-            });
-            g
+            map.into_values()
+                .map(|ps| (ps[0].author.name.clone(), ps))
+                .collect()
+        } else {
+            let mut map: std::collections::BTreeMap<String, Vec<Post>> =
+                std::collections::BTreeMap::new();
+            for p in posts {
+                map.entry(p.day_group()).or_default().push(p);
+            }
+            let mut groups: Vec<_> = map.into_iter().collect();
+            groups.sort_by(|a, b| b.1[0].created_time.cmp(&a.1[0].created_time));
+            groups
         };
 
         egui::ScrollArea::vertical()
@@ -591,7 +630,10 @@ impl GhostbookApp {
 
                     if !post.attachments.is_empty() {
                         for att in &post.attachments {
-                            if att.media_type.as_deref() == Some("photo") {
+                            if matches!(
+                                att.media_type.as_deref(),
+                                Some("photo" | "video_thumbnail")
+                            ) {
                                 if let Some(url) = &att.url {
                                     self.images.show(ui, url);
                                 }
@@ -603,6 +645,34 @@ impl GhostbookApp {
                                 ui.hyperlink_to("Open attachment", url);
                             }
                         }
+                    }
+                    if post
+                        .attachments
+                        .iter()
+                        .any(|a| a.media_type.as_deref() == Some("video_thumbnail"))
+                    {
+                        ui.label(theme::caption(
+                            "Video preview only — source did not provide a playable video link.",
+                        ));
+                    }
+                    if post.reaction_count.is_some()
+                        || post.comment_count.is_some()
+                        || post.share_count.is_some()
+                        || post.like_count.is_some()
+                    {
+                        let mut metrics = Vec::new();
+                        if let Some(n) = post.reaction_count {
+                            metrics.push(format!("{n} reactions"));
+                        } else if let Some(n) = post.like_count {
+                            metrics.push(format!("{n} likes"));
+                        }
+                        if let Some(n) = post.comment_count {
+                            metrics.push(format!("{n} comments"));
+                        }
+                        if let Some(n) = post.share_count {
+                            metrics.push(format!("{n} shares"));
+                        }
+                        ui.label(theme::caption(metrics.join("  ·  ")));
                     }
                     if post.permalink.is_none() && post.id.starts_with("plugin:") {
                         if let Some(url) = &post.author.profile_url {
@@ -832,7 +902,7 @@ impl GhostbookApp {
             ui.heading("Help");
             ui.add_space(8.0);
             ui.label(egui::RichText::new("Follow public pages").strong());
-            ui.label("Open Follows. Enter a Facebook page username or page URL and a display name, then tap Add. Return to Feed and tap Refresh to load recent public posts. No Facebook login is needed. Search filters the loaded posts; tap an author to filter by page.");
+            ui.label("Open Follows. Enter a Facebook page username or page URL and a display name, then tap Add. Return to Feed and tap Refresh to load recent public posts. No Facebook login is needed. Search filters the loaded posts; tap an author to filter by page. Use By time or By page to change feed grouping.");
             ui.add_space(8.0);
             ui.label(egui::RichText::new("Import a Facebook backup").strong());
             ui.label("In Facebook, open Accounts Center → Your information and permissions → Download your information. Request your information in JSON format, including friends and followers / pages. Download the resulting ZIP; do not extract it. In Ghostbook, open Follows, enter the ZIP file’s full local path, and tap Import backup zip. Imported entries are saved locally. Android currently requires a readable filesystem path; a Files app document URI is not supported.");
@@ -940,6 +1010,9 @@ impl GhostbookApp {
         );
         ui.collapsing("Third-party license: T-Post", |ui| {
             ui.label(include_str!("../../../docs/third-party/T-Post-LICENSE"));
+        });
+        ui.collapsing("Third-party license: Noto Emoji", |ui| {
+            ui.label(include_str!("../../../assets/fonts/NotoEmoji-OFL.txt"));
         });
         ui.collapsing("Third-party license: egui-winit", |ui| {
             ui.label(include_str!("../../../vendor/egui-winit/LICENSE-MIT"));

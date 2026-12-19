@@ -196,6 +196,8 @@ fn map_graph_post(g: GraphPost) -> Post {
         attachments,
         like_count: None,
         comment_count: None,
+        reaction_count: None,
+        share_count: None,
     }
 }
 
@@ -213,6 +215,8 @@ pub fn demo_posts() -> Vec<Post> {
             attachments: vec![],
             like_count: None,
             comment_count: None,
+        reaction_count: None,
+        share_count: None,
         },
         Post {
             id: "demo-2".into(),
@@ -223,6 +227,8 @@ pub fn demo_posts() -> Vec<Post> {
             attachments: vec![],
             like_count: None,
             comment_count: None,
+        reaction_count: None,
+        share_count: None,
         },
         Post {
             id: "demo-3".into(),
@@ -233,6 +239,8 @@ pub fn demo_posts() -> Vec<Post> {
             attachments: vec![],
             like_count: None,
             comment_count: None,
+        reaction_count: None,
+        share_count: None,
         },
     ]
 }

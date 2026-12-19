@@ -62,6 +62,8 @@ jobs:
             install -m 644 docs/third-party/T-Post-NOTICE.md "$STAGE/usr/share/doc/ghostbook/T-Post-NOTICE.md"
             install -m 644 vendor/egui-winit/LICENSE-MIT "$STAGE/usr/share/doc/ghostbook/egui-winit-LICENSE-MIT"
             install -m 644 vendor/egui-winit/LICENSE-APACHE "$STAGE/usr/share/doc/ghostbook/egui-winit-LICENSE-APACHE"
+            install -m 644 assets/fonts/NotoEmoji-OFL.txt "$STAGE/usr/share/doc/ghostbook/NotoEmoji-OFL.txt"
+            install -m 644 assets/fonts/NOTICE.md "$STAGE/usr/share/doc/ghostbook/NotoEmoji-NOTICE.md"
             dpkg-deb --build --root-owner-group "$STAGE" ghostbook_0.1.10_amd64.deb
             dpkg-deb --info ghostbook_0.1.10_amd64.deb
             ls -lh ghostbook_0.1.10_amd64.deb

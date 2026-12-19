@@ -15,6 +15,9 @@ pub struct AppSettings {
     pub page_size: usize,
     #[serde(default)]
     pub public_page_mode: bool,
+    /// Group by page rather than by day; defaults to chronological.
+    #[serde(default)]
+    pub group_by_page: bool,
 }
 
 impl AppSettings {
@@ -24,6 +27,7 @@ impl AppSettings {
             feed_limit: 50,
             page_size: 20,
             public_page_mode: true,
+            group_by_page: false,
         }
     }
 }
