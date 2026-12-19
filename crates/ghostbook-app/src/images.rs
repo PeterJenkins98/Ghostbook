@@ -72,7 +72,7 @@ impl Images {
         }
     }
 }
-fn download(url: &str) -> Option<egui::ColorImage> {
+pub(crate) fn download(url: &str) -> Option<egui::ColorImage> {
     // Image URLs come from public posts. Limit transfer, dimensions and memory.
     let parsed = url::Url::parse(url).ok()?;
     let host = parsed.host_str()?;

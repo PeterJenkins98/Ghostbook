@@ -1427,7 +1427,9 @@ dependencies = [
 name = "ghostbook-app"
 version = "0.1.10"
 dependencies = [
+ "ab_glyph",
  "chrono",
+ "dirs",
  "eframe",
  "egui",
  "ghostbook-core",

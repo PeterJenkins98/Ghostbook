@@ -122,3 +122,118 @@ pub fn paste_menu(response: &egui::Response, value: &mut String) {
         }
     });
 }
+
+/// Present Android's share sheet for user-selected post text and optional link.
+pub fn share_text(text: &str) -> bool {
+    with_activity(|env, activity| {
+        let action = env.new_string("android.intent.action.SEND")?;
+        let intent = env.new_object(
+            "android/content/Intent",
+            "(Ljava/lang/String;)V",
+            &[JValue::Object(&action)],
+        )?;
+        let mime = env.new_string("text/plain")?;
+        env.call_method(
+            &intent,
+            "setType",
+            "(Ljava/lang/String;)Landroid/content/Intent;",
+            &[JValue::Object(&mime)],
+        )?;
+        let key = env.new_string("android.intent.extra.TEXT")?;
+        let value = env.new_string(text)?;
+        env.call_method(
+            &intent,
+            "putExtra",
+            "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;",
+            &[JValue::Object(&key), JValue::Object(&value)],
+        )?;
+        let label = env.new_string("Share post")?;
+        let chooser = env
+            .call_static_method(
+                "android/content/Intent",
+                "createChooser",
+                "(Landroid/content/Intent;Ljava/lang/CharSequence;)Landroid/content/Intent;",
+                &[JValue::Object(&intent), JValue::Object(&label)],
+            )?
+            .l()?;
+        env.call_method(
+            activity,
+            "startActivity",
+            "(Landroid/content/Intent;)V",
+            &[JValue::Object(&chooser)],
+        )?;
+        Ok(())
+    })
+    .is_some()
+}
+
+/// Save to the shared Pictures collection without broad storage permission on Android 10+.
+pub fn save_image(bytes: &[u8], filename: &str) -> bool {
+    with_activity(|env, activity| {
+        let version = env
+            .get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?
+            .i()?;
+        if version < 29 {
+            return Err(jni::errors::Error::NullPtr(
+                "Saving to Pictures requires Android 10 or newer",
+            ));
+        }
+        let resolver = env
+            .call_method(
+                activity,
+                "getContentResolver",
+                "()Landroid/content/ContentResolver;",
+                &[],
+            )?
+            .l()?;
+        let values = env.new_object("android/content/ContentValues", "()V", &[])?;
+        for (key, val) in [
+            ("_display_name", filename),
+            ("mime_type", "image/png"),
+            ("relative_path", "Pictures/Ghostbook"),
+        ] {
+            let key = env.new_string(key)?;
+            let val = env.new_string(val)?;
+            env.call_method(
+                &values,
+                "put",
+                "(Ljava/lang/String;Ljava/lang/String;)V",
+                &[JValue::Object(&key), JValue::Object(&val)],
+            )?;
+        }
+        let collection = env
+            .get_static_field(
+                "android/provider/MediaStore$Images$Media",
+                "EXTERNAL_CONTENT_URI",
+                "Landroid/net/Uri;",
+            )?
+            .l()?;
+        let uri = env
+            .call_method(
+                &resolver,
+                "insert",
+                "(Landroid/net/Uri;Landroid/content/ContentValues;)Landroid/net/Uri;",
+                &[JValue::Object(&collection), JValue::Object(&values)],
+            )?
+            .l()?;
+        if uri.is_null() {
+            return Err(jni::errors::Error::NullPtr("MediaStore insert"));
+        }
+        let stream = env
+            .call_method(
+                &resolver,
+                "openOutputStream",
+                "(Landroid/net/Uri;)Ljava/io/OutputStream;",
+                &[JValue::Object(&uri)],
+            )?
+            .l()?;
+        if stream.is_null() {
+            return Err(jni::errors::Error::NullPtr("MediaStore output"));
+        }
+        let data = env.byte_array_from_slice(bytes)?;
+        env.call_method(&stream, "write", "([B)V", &[JValue::Object(&data)])?;
+        env.call_method(&stream, "close", "()V", &[])?;
+        Ok(())
+    })
+    .is_some()
+}

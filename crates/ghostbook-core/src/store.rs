@@ -18,6 +18,9 @@ pub struct AppSettings {
     /// Group by page rather than by day; defaults to chronological.
     #[serde(default)]
     pub group_by_page: bool,
+    /// Per-follow Unix expiry; i64::MAX means muted until manually unmuted.
+    #[serde(default)]
+    pub muted_pages: std::collections::HashMap<String, i64>,
 }
 
 impl AppSettings {
@@ -28,6 +31,7 @@ impl AppSettings {
             page_size: 20,
             public_page_mode: true,
             group_by_page: false,
+            muted_pages: Default::default(),
         }
     }
 }

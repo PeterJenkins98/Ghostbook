@@ -1,5 +1,6 @@
 #[cfg(target_os = "android")]
 mod android_input;
+mod export;
 mod images;
 mod theme;
 
@@ -43,6 +44,7 @@ struct GhostbookApp {
     status_kind: StatusKind,
     is_loading: bool,
     public_result: Option<std::sync::mpsc::Receiver<(Vec<Post>, Vec<String>)>>,
+    export_result: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     new_follow_id: String,
     new_follow_name: String,
     token_input: String,
@@ -80,8 +82,9 @@ fn tab(ui: &mut egui::Ui, selected: bool, label: &str) -> bool {
     };
     let resp = ui
         .add(
-            egui::Label::new(egui::RichText::new(label).size(13.0).color(color))
-                .sense(egui::Sense::click()),
+            egui::Button::new(egui::RichText::new(label).size(16.0).color(color))
+                .min_size(egui::vec2(64.0, 44.0))
+                .frame(false),
         )
         .on_hover_text(format!("Open {label} tab"));
     if resp.hovered() {
@@ -162,6 +165,7 @@ impl GhostbookApp {
             },
             is_loading: false,
             public_result: None,
+            export_result: None,
             new_follow_id: String::new(),
             new_follow_name: String::new(),
             token_input,
@@ -171,6 +175,44 @@ impl GhostbookApp {
             import_path: String::new(),
             hovered_card: None,
         }
+    }
+
+    fn save_post_image(&mut self, post: Post) {
+        if self.export_result.is_some() {
+            self.set_status(StatusKind::Info, "A post image is already being saved.");
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.export_result = Some(rx);
+        self.set_status(StatusKind::Info, "Saving post image…");
+        std::thread::spawn(move || {
+            let result = export::render(&post).and_then(|data| {
+                let name = format!(
+                    "ghostbook-{}.png",
+                    chrono::Utc::now().format("%Y%m%d-%H%M%S-%3f")
+                );
+                #[cfg(target_os = "android")]
+                {
+                    if android_input::save_image(&data, &name) {
+                        Ok(format!("Saved to Pictures/Ghostbook/{name}"))
+                    } else {
+                        Err("Could not save to Pictures. Android 10 or later is required.".into())
+                    }
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    let folder = dirs::picture_dir()
+                        .or_else(dirs::home_dir)
+                        .ok_or("Cannot locate the Pictures or home folder")?
+                        .join("Ghostbook");
+                    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+                    let path = folder.join(&name);
+                    std::fs::write(&path, &data).map_err(|e| e.to_string())?;
+                    Ok(format!("Saved {}", path.display()))
+                }
+            });
+            let _ = tx.send(result);
+        });
     }
 
     fn set_status(&mut self, kind: StatusKind, msg: impl Into<String>) {
@@ -183,9 +225,26 @@ impl GhostbookApp {
             return;
         }
         if self.store.settings.public_page_mode {
-            let follows = self.store.follows.follows.clone();
+            let now = chrono::Utc::now().timestamp();
+            let follows: Vec<_> = self
+                .store
+                .follows
+                .follows
+                .iter()
+                .filter(|f| {
+                    self.store
+                        .settings
+                        .muted_pages
+                        .get(&f.id)
+                        .map_or(true, |until| *until <= now)
+                })
+                .cloned()
+                .collect();
             if follows.is_empty() {
-                self.set_status(StatusKind::Error, "Add a public page under Follows first.");
+                self.set_status(
+                    StatusKind::Error,
+                    "Add a public page under Follows, or unmute a page.",
+                );
                 return;
             }
             let (tx, rx) = std::sync::mpsc::channel();
@@ -304,6 +363,24 @@ impl GhostbookApp {
 impl eframe::App for GhostbookApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.images.poll(ctx);
+        if let Some(rx) = &self.export_result {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.export_result = None;
+                    match result {
+                        Ok(message) => self.set_status(StatusKind::Success, message),
+                        Err(e) => self.set_status(StatusKind::Error, format!("Save failed: {e}")),
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(250))
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.export_result = None;
+                    self.set_status(StatusKind::Error, "Post image export stopped unexpectedly.");
+                }
+            }
+        }
         if let Some(rx) = &self.public_result {
             match rx.try_recv() {
                 Ok((posts, errors)) => {
@@ -354,35 +431,37 @@ impl eframe::App for GhostbookApp {
             #[cfg(target_os = "android")]
             ui.add_space(40.0);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("👻 Ghostbook").strong().size(14.0));
+                ui.label(egui::RichText::new("👻 Ghostbook").strong().size(20.0));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let refresh = ui.add_enabled(
-                        !self.is_loading,
-                        egui::Button::new(
-                            egui::RichText::new(format!("{G_REFRESH} Refresh"))
-                                .color(theme::ACCENT),
+                    if ui
+                        .add_enabled(
+                            !self.is_loading,
+                            egui::Button::new(
+                                egui::RichText::new(format!("{G_REFRESH} Refresh"))
+                                    .size(16.0)
+                                    .color(theme::ACCENT),
+                            )
+                            .min_size(egui::vec2(98.0, 44.0)),
                         )
-                        .frame(false),
-                    );
-                    if refresh.clicked() {
+                        .clicked()
+                    {
                         self.refresh_feed();
                     }
-                    if refresh.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    if tab(ui, self.tab == Tab::Help, "Help") {
-                        self.tab = Tab::Help;
-                    }
-                    if tab(ui, self.tab == Tab::Settings, "Settings") {
-                        self.tab = Tab::Settings;
-                    }
-                    if tab(ui, self.tab == Tab::Follows, "Follows") {
-                        self.tab = Tab::Follows;
-                    }
-                    if tab(ui, self.tab == Tab::Feed, "Feed") {
-                        self.tab = Tab::Feed;
-                    }
                 });
+            });
+            ui.horizontal(|ui| {
+                if tab(ui, self.tab == Tab::Feed, "Feed") {
+                    self.tab = Tab::Feed;
+                }
+                if tab(ui, self.tab == Tab::Follows, "Follows") {
+                    self.tab = Tab::Follows;
+                }
+                if tab(ui, self.tab == Tab::Settings, "Settings") {
+                    self.tab = Tab::Settings;
+                }
+                if tab(ui, self.tab == Tab::Help, "Help") {
+                    self.tab = Tab::Help;
+                }
             });
         });
 
@@ -497,6 +576,14 @@ impl GhostbookApp {
         if let Some(author_id) = &self.selected_author {
             posts.retain(|p| &p.author.id == author_id);
         }
+        let now = chrono::Utc::now().timestamp();
+        posts.retain(|p| {
+            self.store
+                .settings
+                .muted_pages
+                .get(&p.author.id)
+                .map_or(true, |until| *until <= now)
+        });
         posts.sort_by(|a, b| b.created_time.cmp(&a.created_time));
 
         if posts.is_empty() {
@@ -576,6 +663,7 @@ impl GhostbookApp {
 
     fn post_card(&mut self, ui: &mut egui::Ui, post: &Post) {
         let hovered = self.hovered_card.as_deref() == Some(post.id.as_str());
+        let mut post_action: Option<u8> = None;
         let inner = theme::card_frame(hovered).show(ui, |ui| {
             ui.horizontal(|ui| {
                 // Avatar: 26 px, initials 11 px
@@ -624,6 +712,27 @@ impl GhostbookApp {
                             )
                             .on_hover_text(post.created_time.format("%b %d, %H:%M").to_string());
                         let _ = time;
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.menu_button("⋯", |ui| {
+                                if ui.button("Share post").clicked() {
+                                    post_action = Some(1);
+                                    ui.close_menu();
+                                }
+                                let label = if post.permalink.is_some() {
+                                    "Open in Facebook"
+                                } else {
+                                    "Open page in Facebook"
+                                };
+                                if ui.button(label).clicked() {
+                                    post_action = Some(2);
+                                    ui.close_menu();
+                                }
+                                if ui.button("Save post as image").clicked() {
+                                    post_action = Some(3);
+                                    ui.close_menu();
+                                }
+                            });
+                        });
                     });
 
                     ui.add(egui::Label::new(egui::RichText::new(&post.message)).wrap());
@@ -674,26 +783,43 @@ impl GhostbookApp {
                         }
                         ui.label(theme::caption(metrics.join("  ·  ")));
                     }
-                    if post.permalink.is_none() && post.id.starts_with("plugin:") {
-                        if let Some(url) = &post.author.profile_url {
-                            ui.add(egui::Hyperlink::from_label_and_url(
-                                egui::RichText::new(format!("Open Facebook page {G_EXTERNAL}"))
-                                    .size(11.0),
-                                url.clone(),
-                            ));
-                        }
-                    }
-                    if let Some(url) = &post.permalink {
-                        ui.add_space(4.0);
-                        ui.add(egui::Hyperlink::from_label_and_url(
-                            egui::RichText::new(format!("View on Facebook {G_EXTERNAL}"))
-                                .size(11.0),
-                            url.clone(),
-                        ));
-                    }
                 });
             });
         });
+
+        match post_action {
+            Some(1) => {
+                let link = post.permalink.as_ref().or(post.author.profile_url.as_ref());
+                let text = match link {
+                    Some(url) => format!("{}\n\n{}\n\n{}", post.author.name, post.message, url),
+                    None => format!("{}\n\n{}", post.author.name, post.message),
+                };
+                #[cfg(target_os = "android")]
+                if !android_input::share_text(&text) {
+                    self.set_status(StatusKind::Error, "Could not open the Android share sheet.");
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    ui.output_mut(|o| o.copied_text = text);
+                    self.set_status(
+                        StatusKind::Success,
+                        "Post text and available link copied to clipboard.",
+                    );
+                }
+            }
+            Some(2) => {
+                if let Some(url) = post.permalink.as_ref().or(post.author.profile_url.as_ref()) {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                } else {
+                    self.set_status(
+                        StatusKind::Error,
+                        "Facebook did not provide a link for this post.",
+                    );
+                }
+            }
+            Some(3) => self.save_post_image(post.clone()),
+            _ => {}
+        }
 
         // Card hover: brighten stroke (stored for the next frame).
         if inner.response.hovered() {
@@ -850,44 +976,104 @@ impl GhostbookApp {
                     .inner_margin(egui::Margin::symmetric(10.0, 4.0))
                     .show(ui, |ui| {
                         for follow in filtered {
-                            // One compact row, no per-row separators (P1-8).
                             ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new(&follow.name)
-                                        .strong()
-                                        .size(13.0)
-                                        .color(theme::TEXT_PRIMARY),
-                                );
-                                ui.label(theme::caption(&follow.id));
+                                ui.vertical(|ui| {
+                                    ui.label(
+                                        egui::RichText::new(&follow.name)
+                                            .strong()
+                                            .size(14.0)
+                                            .color(theme::TEXT_PRIMARY),
+                                    );
+                                    ui.label(theme::caption(&follow.id));
+                                    if self.store.settings.muted_pages.get(&follow.id).is_some_and(
+                                        |until| *until > chrono::Utc::now().timestamp(),
+                                    ) {
+                                        ui.label(theme::caption("Muted"));
+                                    }
+                                });
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        let remove = ui
-                                            .add(
-                                                egui::Button::new(
-                                                    egui::RichText::new(G_CLEAR)
-                                                        .color(theme::ERROR),
-                                                )
-                                                .frame(false),
-                                            )
-                                            .on_hover_text("Remove follow");
-                                        if remove.clicked() {
-                                            self.store.follows.remove(&follow.id);
-                                            let _ = self.store.save_follows();
-                                        }
-                                        let view = ui
-                                            .add(
-                                                egui::Button::new(
-                                                    egui::RichText::new(G_SEARCH)
-                                                        .color(theme::TEXT_SECONDARY),
-                                                )
-                                                .frame(false),
-                                            )
-                                            .on_hover_text("View posts by this author");
-                                        if view.clicked() {
-                                            self.selected_author = Some(follow.id.clone());
-                                            self.tab = Tab::Feed;
-                                        }
+                                        ui.menu_button("Options", |ui| {
+                                            for (label, seconds) in [
+                                                ("Mute for 1 hour", 3600i64),
+                                                ("Mute for 8 hours", 28800),
+                                                ("Mute for 1 day", 86400),
+                                                ("Mute for 1 week", 604800),
+                                                ("Mute until unmuted", i64::MAX),
+                                            ] {
+                                                if ui.button(label).clicked() {
+                                                    let until = if seconds == i64::MAX {
+                                                        i64::MAX
+                                                    } else {
+                                                        chrono::Utc::now()
+                                                            .timestamp()
+                                                            .saturating_add(seconds)
+                                                    };
+                                                    self.store
+                                                        .settings
+                                                        .muted_pages
+                                                        .insert(follow.id.clone(), until);
+                                                    match self.store.save_settings() {
+                                                        Ok(()) => self.set_status(
+                                                            StatusKind::Success,
+                                                            format!("{} muted.", follow.name),
+                                                        ),
+                                                        Err(e) => self.set_status(
+                                                            StatusKind::Error,
+                                                            format!("Could not save mute: {e}"),
+                                                        ),
+                                                    }
+                                                    ui.close_menu();
+                                                }
+                                            }
+                                            if ui.button("Unmute").clicked() {
+                                                self.store.settings.muted_pages.remove(&follow.id);
+                                                match self.store.save_settings() {
+                                                    Ok(()) => self.set_status(
+                                                        StatusKind::Success,
+                                                        format!(
+                                                            "{} unmuted; refresh to load posts.",
+                                                            follow.name
+                                                        ),
+                                                    ),
+                                                    Err(e) => self.set_status(
+                                                        StatusKind::Error,
+                                                        format!("Could not save unmute: {e}"),
+                                                    ),
+                                                }
+                                                ui.close_menu();
+                                            }
+                                            if ui.button("View posts").clicked() {
+                                                self.selected_author = Some(follow.id.clone());
+                                                self.tab = Tab::Feed;
+                                                ui.close_menu();
+                                            }
+                                            if ui.button("Remove page").clicked() {
+                                                self.store.follows.remove(&follow.id);
+                                                self.store.settings.muted_pages.remove(&follow.id);
+                                                self.feed
+                                                    .posts
+                                                    .retain(|post| post.author.id != follow.id);
+                                                if self.selected_author.as_deref()
+                                                    == Some(&follow.id)
+                                                {
+                                                    self.selected_author = None;
+                                                }
+                                                if let Err(e) = self.store.save_all() {
+                                                    self.set_status(
+                                                        StatusKind::Error,
+                                                        format!("Could not save removal: {e}"),
+                                                    );
+                                                } else {
+                                                    self.set_status(
+                                                        StatusKind::Success,
+                                                        format!("{} removed.", follow.name),
+                                                    );
+                                                }
+                                                ui.close_menu();
+                                            }
+                                        });
                                     },
                                 );
                             });
@@ -1010,6 +1196,9 @@ impl GhostbookApp {
         );
         ui.collapsing("Third-party license: T-Post", |ui| {
             ui.label(include_str!("../../../docs/third-party/T-Post-LICENSE"));
+        });
+        ui.collapsing("Third-party license: Ubuntu Font", |ui| {
+            ui.label(include_str!("../../../assets/fonts/UbuntuFont-LICENSE.txt"));
         });
         ui.collapsing("Third-party license: Noto Emoji", |ui| {
             ui.label(include_str!("../../../assets/fonts/NotoEmoji-OFL.txt"));

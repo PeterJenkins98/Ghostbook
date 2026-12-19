@@ -31,6 +31,8 @@ jobs:
             grep -m 5 -E "(^test .* FAILED|^error(\[|:)|panicked at)" test.log | sed -e 's/%/%25/g' -e 's/^/::error title=test::/' || true
             exit "$status"
           fi
+      - name: App tests (including PNG export)
+        run: cargo test -p ghostbook-app --lib
       - name: Check crates
         run: |
           set -o pipefail

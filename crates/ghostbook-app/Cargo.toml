@@ -19,6 +19,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ureq = "2"
 url = "2"
+ab_glyph = "0.2"
+dirs = "5"
 image = { version = "=0.25.5", default-features = false, features = ["png", "jpeg", "webp"] }
 
 # android-activity glue for the NativeActivity entry point (android_main).
