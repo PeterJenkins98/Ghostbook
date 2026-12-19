@@ -18,9 +18,16 @@ pub struct AppSettings {
     /// Group by page rather than by day; defaults to chronological.
     #[serde(default)]
     pub group_by_page: bool,
+    /// Seconds between automatic feed refreshes; zero disables periodic refresh.
+    #[serde(default = "default_refresh_seconds")]
+    pub refresh_seconds: u64,
     /// Per-follow Unix expiry; i64::MAX means muted until manually unmuted.
     #[serde(default)]
     pub muted_pages: std::collections::HashMap<String, i64>,
+}
+
+fn default_refresh_seconds() -> u64 {
+    60
 }
 
 impl AppSettings {
@@ -31,6 +38,7 @@ impl AppSettings {
             page_size: 20,
             public_page_mode: true,
             group_by_page: false,
+            refresh_seconds: 60,
             muted_pages: Default::default(),
         }
     }
@@ -98,5 +106,17 @@ impl AppStore {
         self.save_settings()?;
         self.save_follows()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod refresh_tests {
+    use super::*;
+    #[test]
+    fn old_settings_default_to_one_minute() {
+        let s: AppSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(s.refresh_seconds, 60);
+        let s: AppSettings = serde_json::from_str(r#"{"refresh_seconds":0}"#).unwrap();
+        assert_eq!(s.refresh_seconds, 0);
     }
 }

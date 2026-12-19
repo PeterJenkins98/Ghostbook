@@ -34,6 +34,10 @@ enum StatusKind {
 struct GhostbookApp {
     store: AppStore,
     images: images::Images,
+    logo: egui::TextureHandle,
+    next_refresh: Option<std::time::Instant>,
+    startup_refresh: bool,
+    graph_result: Option<std::sync::mpsc::Receiver<Result<Vec<Post>, String>>>,
     #[cfg(target_os = "android")]
     keyboard_visible: bool,
     feed: FeedEngine,
@@ -138,9 +142,24 @@ impl GhostbookApp {
         let has_token = !store.settings.access_token.trim().is_empty();
         let public_mode = store.settings.public_page_mode;
 
+        let logo_png = image::load_from_memory(include_bytes!(
+            "../../../android/res/mipmap-xxxhdpi/ic_launcher.png"
+        ))
+        .expect("bundled logo")
+        .to_rgba8();
+        let logo_size = [logo_png.width() as usize, logo_png.height() as usize];
+        let logo = cc.egui_ctx.load_texture(
+            "ghostbook-logo",
+            egui::ColorImage::from_rgba_unmultiplied(logo_size, logo_png.as_raw()),
+            egui::TextureOptions::LINEAR,
+        );
         Self {
             store,
             images: images::Images::default(),
+            logo,
+            next_refresh: None,
+            startup_refresh: true,
+            graph_result: None,
             #[cfg(target_os = "android")]
             keyboard_visible: false,
             feed: FeedEngine::new(if public_mode {
@@ -152,9 +171,9 @@ impl GhostbookApp {
             search_query: String::new(),
             follows_query: String::new(),
             status: if public_mode {
-                "Public pages — add a page under Follows, then press Refresh.".to_string()
+                "Public pages — add a page under Follows.".to_string()
             } else if has_token {
-                "Token configured. Press Refresh to load live posts.".to_string()
+                "Loading live posts…".to_string()
             } else {
                 "Demo mode — add a Graph API token in Settings for live posts.".to_string()
             },
@@ -224,6 +243,7 @@ impl GhostbookApp {
         if self.is_loading {
             return;
         }
+        self.schedule_refresh();
         if self.store.settings.public_page_mode {
             let now = chrono::Utc::now().timestamp();
             let follows: Vec<_> = self
@@ -256,7 +276,14 @@ impl GhostbookApp {
                 let mut errors = Vec::new();
                 for follow in follows {
                     match ghostbook_core::public_pages::fetch_page(&follow) {
-                        Ok(mut page) => posts.append(&mut page),
+                        Ok(mut page) => {
+                            // The feed item belongs to this follow even when a desktop
+                            // fallback reports a different actor for a shared story.
+                            for post in &mut page {
+                                post.author.id = follow.id.clone();
+                            }
+                            posts.append(&mut page)
+                        }
                         Err(e) => errors.push(format!("{}: {}", follow.name, e)),
                     }
                 }
@@ -274,21 +301,30 @@ impl GhostbookApp {
             return;
         }
         self.is_loading = true;
-        let client = GraphApiClient::new(token);
+        self.set_status(StatusKind::Info, "Loading feed…");
         let limit = self.store.settings.feed_limit;
-        match client.fetch_me_feed(limit) {
-            Ok(posts) => {
-                self.feed.set_posts(posts);
-                self.set_status(
-                    StatusKind::Success,
-                    format!("Feed updated — {} posts loaded.", self.feed.posts.len()),
-                );
-            }
-            Err(e) => {
-                self.set_status(StatusKind::Error, format!("Refresh failed: {e}"));
-            }
-        }
-        self.is_loading = false;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.graph_result = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(
+                GraphApiClient::new(token)
+                    .fetch_me_feed(limit)
+                    .map_err(|e| e.to_string()),
+            );
+        });
+    }
+
+    fn schedule_refresh(&mut self) {
+        self.next_refresh = if self.store.settings.refresh_seconds == 0 {
+            None
+        } else {
+            Some(
+                std::time::Instant::now()
+                    + std::time::Duration::from_secs(
+                        self.store.settings.refresh_seconds.clamp(30, 86400),
+                    ),
+            )
+        };
     }
 
     fn save_token(&mut self) {
@@ -363,6 +399,49 @@ impl GhostbookApp {
 impl eframe::App for GhostbookApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.images.poll(ctx);
+        if self.startup_refresh {
+            self.startup_refresh = false;
+            self.refresh_feed();
+        } else if let Some(due) = self.next_refresh {
+            let now = std::time::Instant::now();
+            if now >= due && !self.is_loading {
+                self.refresh_feed();
+            } else {
+                ctx.request_repaint_after(if now >= due {
+                    std::time::Duration::from_secs(1)
+                } else {
+                    due.duration_since(now)
+                });
+            }
+        }
+        if let Some(rx) = &self.graph_result {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.graph_result = None;
+                    self.is_loading = false;
+                    match result {
+                        Ok(posts) => {
+                            self.feed.set_posts(posts);
+                            self.set_status(
+                                StatusKind::Success,
+                                format!("Feed updated — {} posts loaded.", self.feed.posts.len()),
+                            );
+                        }
+                        Err(e) => {
+                            self.set_status(StatusKind::Error, format!("Refresh failed: {e}"))
+                        }
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(200))
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.graph_result = None;
+                    self.is_loading = false;
+                    self.set_status(StatusKind::Error, "Feed reader stopped unexpectedly.");
+                }
+            }
+        }
         if let Some(rx) = &self.export_result {
             match rx.try_recv() {
                 Ok(result) => {
@@ -383,7 +462,21 @@ impl eframe::App for GhostbookApp {
         }
         if let Some(rx) = &self.public_result {
             match rx.try_recv() {
-                Ok((posts, errors)) => {
+                Ok((mut posts, errors)) => {
+                    let now = chrono::Utc::now().timestamp();
+                    posts.retain(|post| {
+                        self.store
+                            .follows
+                            .follows
+                            .iter()
+                            .any(|f| f.id == post.author.id)
+                            && self
+                                .store
+                                .settings
+                                .muted_pages
+                                .get(&post.author.id)
+                                .map_or(true, |until| *until <= now)
+                    });
                     self.is_loading = false;
                     self.public_result = None;
                     if !posts.is_empty() {
@@ -431,7 +524,8 @@ impl eframe::App for GhostbookApp {
             #[cfg(target_os = "android")]
             ui.add_space(40.0);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("👻 Ghostbook").strong().size(20.0));
+                ui.add(egui::Image::new((self.logo.id(), egui::vec2(36.0, 36.0))));
+                ui.label(egui::RichText::new("Ghostbook").strong().size(20.0));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add_enabled(
@@ -1100,7 +1194,7 @@ impl GhostbookApp {
             ui.label("Tap a text field to request the keyboard. To paste, long-press a text field and choose Paste. Some Android keyboards and devices may behave differently.");
             ui.add_space(8.0);
             ui.label(egui::RichText::new("Settings and limitations").strong());
-            ui.label("Public-page mode loads up to a few recent public posts and only refreshes when requested. Facebook may restrict a page or stop returning posts. To use the official Graph API instead, turn off public-page mode and save an access token. Demo posts are shown in Graph API mode without a token. Ghostbook is read-only.");
+            ui.label("Public-page mode loads up to a few recent public posts and refreshes automatically while the app is open (interval is configurable in Settings). Facebook may restrict a page or stop returning posts. To use the official Graph API instead, turn off public-page mode and save an access token. Demo posts are shown in Graph API mode without a token. Ghostbook is read-only.");
         });
     }
 
@@ -1108,6 +1202,41 @@ impl GhostbookApp {
         ui.heading("Settings");
         ui.add_space(8.0);
 
+        ui.label(egui::RichText::new("Automatic refresh").strong().size(16.0));
+        let mut interval = self.store.settings.refresh_seconds;
+        egui::ComboBox::from_id_source("refresh_interval")
+            .selected_text(match interval {
+                0 => "Off",
+                30 => "30 seconds",
+                60 => "1 minute",
+                300 => "5 minutes",
+                900 => "15 minutes",
+                1800 => "30 minutes",
+                3600 => "1 hour",
+                _ => "Custom",
+            })
+            .show_ui(ui, |ui| {
+                for (value, label) in [
+                    (0, "Off"),
+                    (30, "30 seconds"),
+                    (60, "1 minute"),
+                    (300, "5 minutes"),
+                    (900, "15 minutes"),
+                    (1800, "30 minutes"),
+                    (3600, "1 hour"),
+                ] {
+                    ui.selectable_value(&mut interval, value, label);
+                }
+            });
+        if interval != self.store.settings.refresh_seconds {
+            self.store.settings.refresh_seconds = interval;
+            self.schedule_refresh();
+            if let Err(e) = self.store.save_settings() {
+                self.set_status(StatusKind::Error, format!("Could not save settings: {e}"));
+            }
+        }
+        ui.label(theme::caption("Feed loads on startup. Automatic refresh runs while the app is open; manual Refresh is always available."));
+        ui.add_space(10.0);
         ui.label(egui::RichText::new("Feed source").strong().size(13.0));
         if ui
             .checkbox(
