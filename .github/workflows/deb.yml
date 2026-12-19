@@ -65,9 +65,9 @@ jobs:
             install -m 644 assets/fonts/NotoEmoji-OFL.txt "$STAGE/usr/share/doc/ghostbook/NotoEmoji-OFL.txt"
             install -m 644 assets/fonts/NOTICE.md "$STAGE/usr/share/doc/ghostbook/NotoEmoji-NOTICE.md"
             install -m 644 assets/fonts/UbuntuFont-LICENSE.txt "$STAGE/usr/share/doc/ghostbook/UbuntuFont-LICENSE.txt"
-            dpkg-deb --build --root-owner-group "$STAGE" ghostbook_0.1.10_amd64.deb
-            dpkg-deb --info ghostbook_0.1.10_amd64.deb
-            ls -lh ghostbook_0.1.10_amd64.deb
+            dpkg-deb --build --root-owner-group "$STAGE" ghostbook_0.1.12_amd64.deb
+            dpkg-deb --info ghostbook_0.1.12_amd64.deb
+            ls -lh ghostbook_0.1.12_amd64.deb
           } 2>&1 | tee stage.log || status=$?
           if [ "$status" -ne 0 ]; then
             tail -n 5 stage.log | sed -e 's/%/%25/g' -e 's/^/::error title=deb stage::/' || true
@@ -77,10 +77,10 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ghostbook-deb
-          path: ghostbook_0.1.10_amd64.deb
+          path: ghostbook_0.1.12_amd64.deb
           if-no-files-found: error
       - name: Attach to Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: ghostbook_0.1.10_amd64.deb
+          files: ghostbook_0.1.12_amd64.deb
