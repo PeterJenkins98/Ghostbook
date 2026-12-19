@@ -1,7 +1,7 @@
 //! Ghostbook core library.
 //!
 //! Read-only, time-based feed client core.
-//! - No scraping. Uses official Facebook Graph API with a user-supplied token.
+//! - Graph API with a token, or an experimental public-page reader.
 //! - Follows can be imported from a Facebook "Download your information" zip
 //!   or added manually.
 //! - Search is local + fuzzy over cached posts and follows.
@@ -11,6 +11,7 @@ pub mod backup;
 pub mod feed;
 pub mod follows;
 pub mod models;
+pub mod public_pages;
 pub mod search;
 pub mod store;
 

@@ -13,6 +13,8 @@ pub struct AppSettings {
     pub feed_limit: u32,
     #[serde(default)]
     pub page_size: usize,
+    #[serde(default)]
+    pub public_page_mode: bool,
 }
 
 impl AppSettings {
@@ -21,6 +23,7 @@ impl AppSettings {
             access_token: String::new(),
             feed_limit: 50,
             page_size: 20,
+            public_page_mode: true,
         }
     }
 }
@@ -62,7 +65,13 @@ impl AppStore {
         if data.trim().is_empty() {
             return Ok(AppSettings::default_with_defaults());
         }
-        let s: AppSettings = serde_json::from_str(&data)?;
+        let raw: serde_json::Value = serde_json::from_str(&data)?;
+        let mut s: AppSettings = serde_json::from_value(raw.clone())?;
+        // Migrate existing tokenless installs to the new on-demand public mode,
+        // while preserving Graph API behavior for users who configured a token.
+        if raw.get("public_page_mode").is_none() {
+            s.public_page_mode = s.access_token.trim().is_empty();
+        }
         Ok(s)
     }
 

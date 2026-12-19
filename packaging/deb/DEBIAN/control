@@ -1,5 +1,5 @@
 Package: ghostbook
-Version: 0.1.2
+Version: 0.1.9
 Section: net
 Priority: optional
 Architecture: amd64
@@ -7,8 +7,8 @@ Maintainer: Ghostbook contributors <ghostbook@arena.local>
 Depends: libc6 (>= 2.39), libx11-6, libxcb1, libxcursor1, libxi6, libxrandr2, libxkbcommon0, libgl1, libegl1, libwayland-client0
 Description: Read-only time-based Facebook feed client (Rust)
  Ghostbook is a free and open-source (MIT), read-only, time-based
- Facebook feed client written in multiplatform Rust. It uses the
- official Graph API with a locally-stored token (no scraping).
+ Facebook feed client written in multiplatform Rust. It reads public
+ Facebook pages on demand or uses the official Graph API with a token.
  .
  Features: polished feed grouped by time, fuzzy search, follows
  import from Facebook backup zips or manual add, demo mode offline.

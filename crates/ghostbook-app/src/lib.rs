@@ -35,6 +35,7 @@ struct GhostbookApp {
     status: String,
     status_kind: StatusKind,
     is_loading: bool,
+    public_result: Option<std::sync::mpsc::Receiver<(Vec<Post>, Vec<String>)>>,
     new_follow_id: String,
     new_follow_name: String,
     token_input: String,
@@ -110,14 +111,21 @@ impl GhostbookApp {
 
         let token_input = store.settings.access_token.clone();
         let has_token = !store.settings.access_token.trim().is_empty();
+        let public_mode = store.settings.public_page_mode;
 
         Self {
             store,
-            feed: FeedEngine::new(demo_posts()),
+            feed: FeedEngine::new(if public_mode {
+                Vec::new()
+            } else {
+                demo_posts()
+            }),
             tab: Tab::Feed,
             search_query: String::new(),
             follows_query: String::new(),
-            status: if has_token {
+            status: if public_mode {
+                "Public pages — add a page under Follows, then press Refresh.".to_string()
+            } else if has_token {
                 "Token configured. Press Refresh to load live posts.".to_string()
             } else {
                 "Demo mode — add a Graph API token in Settings for live posts.".to_string()
@@ -128,6 +136,7 @@ impl GhostbookApp {
                 StatusKind::Info
             },
             is_loading: false,
+            public_result: None,
             new_follow_id: String::new(),
             new_follow_name: String::new(),
             token_input,
@@ -145,6 +154,32 @@ impl GhostbookApp {
     }
 
     fn refresh_feed(&mut self) {
+        if self.is_loading {
+            return;
+        }
+        if self.store.settings.public_page_mode {
+            let follows = self.store.follows.follows.clone();
+            if follows.is_empty() {
+                self.set_status(StatusKind::Error, "Add a public page under Follows first.");
+                return;
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.public_result = Some(rx);
+            self.is_loading = true;
+            self.set_status(StatusKind::Info, "Loading public pages…");
+            std::thread::spawn(move || {
+                let mut posts = Vec::new();
+                let mut errors = Vec::new();
+                for follow in follows {
+                    match ghostbook_core::public_pages::fetch_page(&follow) {
+                        Ok(mut page) => posts.append(&mut page),
+                        Err(e) => errors.push(format!("{}: {}", follow.name, e)),
+                    }
+                }
+                let _ = tx.send((posts, errors));
+            });
+            return;
+        }
         let token = self.store.settings.access_token.clone();
         if token.trim().is_empty() {
             self.feed.set_posts(demo_posts());
@@ -175,7 +210,12 @@ impl GhostbookApp {
     fn save_token(&mut self) {
         self.store.settings.access_token = self.token_input.trim().to_string();
         let _ = self.store.save_settings();
-        if self.store.settings.access_token.is_empty() {
+        if self.store.settings.public_page_mode {
+            self.set_status(
+                StatusKind::Info,
+                "Token saved. Disable public-page mode to use the Graph API.",
+            );
+        } else if self.store.settings.access_token.is_empty() {
             self.set_status(StatusKind::Info, "Token cleared. Demo mode.");
         } else {
             self.set_status(
@@ -238,8 +278,55 @@ impl GhostbookApp {
 
 impl eframe::App for GhostbookApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(rx) = &self.public_result {
+            match rx.try_recv() {
+                Ok((posts, errors)) => {
+                    self.is_loading = false;
+                    self.public_result = None;
+                    if !posts.is_empty() {
+                        self.feed.set_posts(posts);
+                        let count = self.feed.posts.len();
+                        if errors.is_empty() {
+                            self.set_status(
+                                StatusKind::Success,
+                                format!("Public feed updated — {count} posts."),
+                            );
+                        } else {
+                            self.set_status(
+                                StatusKind::Error,
+                                format!(
+                                    "Loaded {count} posts; {} page(s) failed. {}",
+                                    errors.len(),
+                                    errors.join("; ")
+                                ),
+                            );
+                        }
+                    } else {
+                        self.feed.set_posts(Vec::new());
+                        self.set_status(
+                            StatusKind::Error,
+                            format!("No public posts loaded. {}", errors.join("; ")),
+                        );
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(200))
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.is_loading = false;
+                    self.public_result = None;
+                    self.set_status(
+                        StatusKind::Error,
+                        "Public page reader stopped unexpectedly.",
+                    );
+                }
+            }
+        }
         // --- Top bar: brand left; tabs + refresh right, refresh rightmost ---
         egui::TopBottomPanel::top("top_panel").show(ctx, |ui| {
+            // Keep controls below Android status bar / camera cutout.
+            #[cfg(target_os = "android")]
+            ui.add_space(40.0);
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("👻 Ghostbook").strong().size(14.0));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -480,6 +567,15 @@ impl GhostbookApp {
                             }
                         }
                     }
+                    if post.permalink.is_none() && post.id.starts_with("plugin:") {
+                        if let Some(url) = &post.author.profile_url {
+                            ui.add(egui::Hyperlink::from_label_and_url(
+                                egui::RichText::new(format!("Open Facebook page {G_EXTERNAL}"))
+                                    .size(11.0),
+                                url.clone(),
+                            ));
+                        }
+                    }
                     if let Some(url) = &post.permalink {
                         ui.add_space(4.0);
                         ui.add(egui::Hyperlink::from_label_and_url(
@@ -557,7 +653,8 @@ impl GhostbookApp {
         let narrow = ui.available_width() < 480.0;
         if narrow {
             ui.add(
-                egui::TextEdit::singleline(&mut self.new_follow_id).hint_text("Page / profile ID"),
+                egui::TextEdit::singleline(&mut self.new_follow_id)
+                    .hint_text("Page username or URL"),
             );
             ui.add(egui::TextEdit::singleline(&mut self.new_follow_name).hint_text("Display name"));
             ui.add_space(6.0);
@@ -568,7 +665,7 @@ impl GhostbookApp {
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut self.new_follow_id)
-                        .hint_text("Page / profile ID"),
+                        .hint_text("Page username or URL"),
                 );
                 ui.add(
                     egui::TextEdit::singleline(&mut self.new_follow_name).hint_text("Display name"),
@@ -659,6 +756,20 @@ impl GhostbookApp {
         ui.heading("Settings");
         ui.add_space(8.0);
 
+        ui.label(egui::RichText::new("Feed source").strong().size(13.0));
+        if ui
+            .checkbox(
+                &mut self.store.settings.public_page_mode,
+                "Public Facebook pages (no login)",
+            )
+            .changed()
+        {
+            if let Err(e) = self.store.save_settings() {
+                self.set_status(StatusKind::Error, format!("Could not save settings: {e}"));
+            }
+        }
+        ui.label(theme::caption("Add page usernames or URLs under Follows, then Refresh. Results depend on Facebook’s public HTML; pages may block access or return no posts."));
+        ui.add_space(10.0);
         ui.label(
             egui::RichText::new("Facebook Graph API access token")
                 .strong()
@@ -668,7 +779,7 @@ impl GhostbookApp {
         ui.add(
             egui::Label::new(
                 egui::RichText::new(
-                    "Ghostbook uses the official Graph API (no scraping). Get a token at \
+                    "For Graph API mode, get a token at \
                      developers.facebook.com/tools/explorer. It is stored only on this device.",
                 )
                 .size(11.0)
@@ -724,7 +835,7 @@ impl GhostbookApp {
         ui.add(
             egui::Label::new(
                 egui::RichText::new(
-                    "Ghostbook 0.1.2 — MIT licensed, read-only, time-based feed. \
+                    "Ghostbook 0.1.9 — MIT licensed, read-only, time-based feed. \
                      Linux / BSD / Android. Data stays on your device.",
                 )
                 .size(11.0)
@@ -732,6 +843,9 @@ impl GhostbookApp {
             )
             .wrap(),
         );
+        ui.collapsing("Third-party license: T-Post", |ui| {
+            ui.label(include_str!("../../../docs/third-party/T-Post-LICENSE"));
+        });
         ui.label(theme::caption(format!(
             "Data folder: {}",
             self.store.data_dir.display()

@@ -8,7 +8,7 @@ A free and open-source (MIT), read-only, time-based Facebook feed client written
 - Multiplatform: **Linux, BSD, Android** (only Android is released for now)
 - Privacy-first: token + follows + cache stay on your device
 
-> **Important — no unauthenticated API:** Facebook does not offer a public, no-auth API for posts. Ghostbook uses the **official Graph API** with a user-supplied access token (stored locally). It does **not** scrape, bypass login, or violate Facebook’s Terms. Without a token it runs in demo mode with sample posts so the UI is fully usable offline.
+> **Experimental public-page mode:** Add page usernames or simple Facebook page URLs under Follows, then press Refresh. Public-page mode is the default for new installs; existing token users can enable it in Settings. No token or Facebook login is used. The on-demand reader uses the Facebook Page Plugin (up to five recent posts), with a desktop HTML fallback; Facebook may return no posts, require login, block requests, or change its format. Meta’s [automated data collection terms](https://www.facebook.com/legal/automated_data_collection_terms) require prior written permission. Graph API and demo modes remain available.
 
 ## Features
 
@@ -17,14 +17,15 @@ A free and open-source (MIT), read-only, time-based Facebook feed client written
 - Search (fuzzy, local)
 - Follows manager: import zip, manual add/remove, per-author filter
 - Settings: token save/validate/clear (local only)
-- Demo mode when no token is configured
+- Experimental public-page mode (no token; availability varies)
+- Demo mode when no token is configured and public-page mode is off
 
 ## Quick start (Linux / BSD)
 
-Download `ghostbook_0.1.2_amd64.deb` from the [Releases](https://github.com/PeterJenkins98/Ghostbook/releases) page, then:
+Download `ghostbook_0.1.9_amd64.deb` from the [Releases](https://github.com/PeterJenkins98/Ghostbook/releases) page, then:
 
 ```bash
-sudo dpkg -i ghostbook_0.1.2_amd64.deb
+sudo dpkg -i ghostbook_0.1.9_amd64.deb
 ghostbook-app   # or launch "Ghostbook" from your app menu
 ```
 
@@ -82,7 +83,7 @@ packaging/                  # .deb layout + build script
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE). The public-page reader adapts T-Post’s MIT-licensed bridge; see [attribution and license](docs/third-party/T-Post-NOTICE.md).
 
 ## Disclaimer
 
