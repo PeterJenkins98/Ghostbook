@@ -249,7 +249,19 @@ pub fn parse_plugin(html: &str, canonical: &str, follow: &Follow) -> Vec<Post> {
                 photos.push(url);
             }
         }
-        let attachments: Vec<Attachment> = photos
+        let is_video = entry.get("attachmentType").and_then(Value::as_str) == Some("video");
+        // PagePlugin often omits these fields; never substitute the photo URL.
+        let video_permalink = [
+            "permalinkUrl",
+            "permalink_url",
+            "postUrl",
+            "videoUrl",
+            "url",
+        ]
+        .iter()
+        .filter_map(|key| entry.get(*key).and_then(Value::as_str))
+        .find(|url| is_video && crate::oembed::validate_video_url(url).is_ok());
+        let mut attachments: Vec<Attachment> = photos
             .iter()
             .filter(|u| {
                 Url::parse(u)
@@ -276,7 +288,15 @@ pub fn parse_plugin(html: &str, canonical: &str, follow: &Follow) -> Vec<Post> {
                 ),
             })
             .collect();
-        if text.is_empty() && attachments.is_empty() {
+        if let Some(url) = video_permalink {
+            attachments.push(Attachment {
+                url: Some(url.to_owned()),
+                media_type: Some("video".into()),
+                title: Some("Facebook video".into()),
+            });
+        }
+        // Preserve videos even if the plugin gives no thumbnail, text, or URL.
+        if text.is_empty() && attachments.is_empty() && !is_video {
             continue;
         }
         // The plugin supplies no individual post ID/permalink. A deterministic
@@ -302,7 +322,7 @@ pub fn parse_plugin(html: &str, canonical: &str, follow: &Follow) -> Vec<Post> {
             },
             message: text,
             created_time: time,
-            permalink: None,
+            permalink: video_permalink.map(str::to_owned),
             attachments,
             like_count: None,
             comment_count: entry.get("commentCount").and_then(Value::as_u64),
@@ -469,6 +489,21 @@ mod tests {
         assert_eq!(posts[1].reaction_count, None);
         assert!(posts[0].permalink.is_none());
         assert_eq!(posts[1].message, "Shared from Other: Shared news");
+    }
+    #[test]
+    fn uses_public_video_permalink_not_the_thumbnail() {
+        let html = r#"<script>"PagePluginV2.react" "props":{"pageName":"Example","timelinePosts":[{"message":"Video","createdTime":1700000000,"attachmentType":"video","photoURL":"https://scontent.fbcdn.net/cover.jpg","permalinkUrl":"https://www.facebook.com/example/videos/123/"}]}</script>"#;
+        let posts = parse_plugin(html, "https://www.facebook.com/example/", &follow());
+        assert_eq!(posts.len(), 1);
+        assert_eq!(
+            posts[0].permalink.as_deref(),
+            Some("https://www.facebook.com/example/videos/123/")
+        );
+        assert!(posts[0]
+            .attachments
+            .iter()
+            .any(|a| a.media_type.as_deref() == Some("video")
+                && a.url.as_deref() == posts[0].permalink.as_deref()));
     }
     #[test]
     fn handles_missing_or_invalid_plugin_props() {

@@ -11,6 +11,7 @@ pub mod backup;
 pub mod feed;
 pub mod follows;
 pub mod models;
+pub mod oembed;
 pub mod public_pages;
 pub mod search;
 pub mod store;

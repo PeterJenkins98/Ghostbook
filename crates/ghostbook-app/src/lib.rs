@@ -760,9 +760,12 @@ impl GhostbookApp {
                         .iter()
                         .any(|a| a.media_type.as_deref() == Some("video_thumbnail"))
                     {
-                        ui.label(theme::caption(
-                            "Video preview only — source did not provide a playable video link.",
-                        ));
+                        let hint = if post.permalink.is_some() {
+                            "Video preview — in-app player not available yet."
+                        } else {
+                            "Video preview — Facebook did not provide a video permalink."
+                        };
+                        ui.label(theme::caption(hint));
                     }
                     if post.reaction_count.is_some()
                         || post.comment_count.is_some()
