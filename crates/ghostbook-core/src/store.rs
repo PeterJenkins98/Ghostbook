@@ -21,16 +21,22 @@ pub struct AppSettings {
     /// Seconds between automatic feed refreshes; zero disables periodic refresh.
     #[serde(default = "default_refresh_seconds")]
     pub refresh_seconds: u64,
-    /// Follow IDs explicitly selected for the People feed.
+    /// Previously selected People-feed IDs (retained for settings compatibility).
     #[serde(default)]
     pub people_feed_pages: Vec<String>,
     #[serde(default = "default_clock_hours")]
     pub clock_hours: u8,
+    /// Number of posts revealed in each scroll batch.
+    #[serde(default = "default_posts_per_load")]
+    pub posts_per_load: u8,
     /// Per-follow Unix expiry; i64::MAX means muted until manually unmuted.
     #[serde(default)]
     pub muted_pages: std::collections::HashMap<String, i64>,
 }
 
+fn default_posts_per_load() -> u8 {
+    5
+}
 fn default_clock_hours() -> u8 {
     1
 }
@@ -49,6 +55,7 @@ impl AppSettings {
             refresh_seconds: 60,
             people_feed_pages: Vec::new(),
             clock_hours: 1,
+            posts_per_load: 5,
             muted_pages: Default::default(),
         }
     }
@@ -126,6 +133,7 @@ mod refresh_tests {
     fn old_settings_default_to_one_minute() {
         let s: AppSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(s.refresh_seconds, 60);
+        assert_eq!(s.posts_per_load, 5);
         let s: AppSettings = serde_json::from_str(r#"{"refresh_seconds":0}"#).unwrap();
         assert_eq!(s.refresh_seconds, 0);
     }

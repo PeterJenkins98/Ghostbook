@@ -108,7 +108,7 @@ impl RequestGate {
 pub enum FeedKind {
     Follows,
     Clock,
-    People,
+    Pages,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,8 +128,8 @@ pub fn plan_feed(
 ) -> FeedPlan {
     let pages = follows
         .iter()
-        .filter(|p| muted.get(&p.id).map_or(true, |until| *until <= now))
-        .filter(|p| kind != FeedKind::People || people.contains(&p.id))
+        .filter(|p| kind == FeedKind::Pages || muted.get(&p.id).map_or(true, |until| *until <= now))
+        .filter(|p| kind != FeedKind::Pages || people.contains(&p.id))
         .cloned()
         .collect();
     FeedPlan {
@@ -177,7 +177,7 @@ mod planning_tests {
         }
     }
     #[test]
-    fn plans_follows_clock_and_people_and_honors_mutes() {
+    fn plans_follows_clock_and_pages_and_honors_mutes() {
         let pages = vec![page("a"), page("b"), page("c")];
         let muted = std::collections::HashMap::from([("b".to_owned(), 500)]);
         let people = vec!["b".to_owned(), "c".to_owned()];
@@ -190,8 +190,8 @@ mod planning_tests {
         let c = plan_feed(FeedKind::Clock, &pages, &people, &muted, 100, 50);
         assert_eq!(c.until, Some(50));
         assert_eq!(c.pages, f.pages);
-        let p = plan_feed(FeedKind::People, &pages, &people, &muted, 100, 50);
-        assert_eq!(p.pages, vec![page("c")]);
+        let p = plan_feed(FeedKind::Pages, &pages, &people, &muted, 100, 50);
+        assert_eq!(p.pages, vec![page("b"), page("c")]);
         assert_eq!(p.until, None);
         assert_eq!(
             plan_feed(FeedKind::Clock, &pages, &[], &muted, 100, 200).until,

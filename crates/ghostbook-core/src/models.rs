@@ -53,14 +53,17 @@ impl Post {
         } else if mins < 60 * 24 * 7 {
             format!("{}d ago", mins / (60 * 24))
         } else {
-            self.created_time.format("%b %d, %Y").to_string()
+            self.created_time
+                .with_timezone(&chrono::Local)
+                .format("%b %d, %Y")
+                .to_string()
         }
     }
 
     pub fn day_group(&self) -> String {
-        let now = Utc::now();
+        let now = chrono::Local::now();
         let today = now.date_naive();
-        let d = self.created_time.date_naive();
+        let d = self.created_time.with_timezone(&chrono::Local).date_naive();
         if d == today {
             "Today".to_string()
         } else if d == today - chrono::Duration::days(1) {

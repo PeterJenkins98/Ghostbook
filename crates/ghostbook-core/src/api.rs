@@ -58,6 +58,16 @@ struct GraphFeedResponse {
 #[derive(Debug, Deserialize)]
 struct GraphPaging {
     next: Option<String>,
+    cursors: Option<GraphCursors>,
+}
+#[derive(Debug, Deserialize)]
+struct GraphCursors {
+    after: Option<String>,
+}
+
+pub struct GraphPage {
+    pub posts: Vec<Post>,
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -106,6 +116,18 @@ impl GraphApiClient {
         limit: u32,
         until: Option<i64>,
     ) -> Result<Vec<Post>> {
+        Ok(self
+            .fetch_page_posts_batch(page_id, limit, until, None)?
+            .posts)
+    }
+
+    pub fn fetch_page_posts_batch(
+        &self,
+        page_id: &str,
+        limit: u32,
+        until: Option<i64>,
+        after: Option<&str>,
+    ) -> Result<GraphPage> {
         if self.access_token.trim().is_empty() {
             return Err(CoreError::NoToken);
         }
@@ -143,12 +165,19 @@ impl GraphApiClient {
             if let Some(t) = until {
                 q.append_pair("until", &t.to_string());
             }
+            if let Some(after) = after {
+                q.append_pair("after", after);
+            }
             q.append_pair("access_token", &self.access_token);
         }
-        self.fetch_feed_url(url.as_str())
+        self.fetch_feed_batch(url.as_str())
     }
 
     fn fetch_feed_url(&self, url: &str) -> Result<Vec<Post>> {
+        Ok(self.fetch_feed_batch(url)?.posts)
+    }
+
+    fn fetch_feed_batch(&self, url: &str) -> Result<GraphPage> {
         let resp: GraphFeedResponse = ureq::get(url)
             .call()
             .map_err(|e| match e {
@@ -172,8 +201,24 @@ impl GraphApiClient {
             )));
         }
 
-        let posts = resp.data.unwrap_or_default();
-        Ok(posts.into_iter().map(map_graph_post).collect())
+        // Never follow an arbitrary server-supplied URL. Only retain the opaque
+        // cursor, and construct the next request against the fixed Graph host.
+        let next_cursor = resp.paging.and_then(|paging| {
+            if paging.next.is_none() {
+                return None;
+            }
+            paging
+                .cursors
+                .and_then(|c| c.after)
+                .filter(|s| !s.is_empty() && s.len() <= 4096)
+        });
+        let posts = resp
+            .data
+            .unwrap_or_default()
+            .into_iter()
+            .map(map_graph_post)
+            .collect();
+        Ok(GraphPage { posts, next_cursor })
     }
 
     /// Validate token by calling /me.
