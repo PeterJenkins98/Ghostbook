@@ -95,23 +95,70 @@ impl GraphApiClient {
 
     /// Fetch posts for a specific page / profile ID.
     pub fn fetch_page_posts(&self, page_id: &str, limit: u32) -> Result<Vec<Post>> {
+        self.fetch_page_posts_until(page_id, limit, None)
+    }
+
+    /// Ask Graph for a bounded historical page when possible. The public-page
+    /// plugin has no equivalent cursor and must be filtered after fetching.
+    pub fn fetch_page_posts_until(
+        &self,
+        page_id: &str,
+        limit: u32,
+        until: Option<i64>,
+    ) -> Result<Vec<Post>> {
         if self.access_token.trim().is_empty() {
             return Err(CoreError::NoToken);
         }
-        let url = format!(
-            "{}{}/posts?fields=id,message,created_time,permalink_url,from,attachments&limit={}&access_token={}",
-            self.base_url(),
-            page_id,
-            limit,
-            self.access_token
-        );
-        self.fetch_feed_url(&url)
+        let page = if page_id.starts_with("https://") {
+            let parsed = url::Url::parse(page_id)
+                .map_err(|_| CoreError::Other("Invalid Facebook page URL".into()))?;
+            if !matches!(
+                parsed.host_str(),
+                Some("facebook.com" | "www.facebook.com" | "m.facebook.com" | "web.facebook.com")
+            ) {
+                return Err(CoreError::Other("Invalid Facebook page URL".into()));
+            }
+            parsed.path().trim_matches('/').to_string()
+        } else {
+            page_id.trim().trim_matches('/').to_string()
+        };
+        if page.is_empty() || page.contains('/') || page.contains('?') || page.contains('#') {
+            return Err(CoreError::Other(
+                "Use a Facebook page ID or username for Graph API mode".into(),
+            ));
+        }
+        let mut url = url::Url::parse(&self.base_url()).expect("constant Graph URL");
+        url.path_segments_mut()
+            .expect("base URL")
+            .pop_if_empty()
+            .push(&page)
+            .push("posts");
+        {
+            let mut q = url.query_pairs_mut();
+            q.append_pair(
+                "fields",
+                "id,message,created_time,permalink_url,from,attachments",
+            );
+            q.append_pair("limit", &limit.to_string());
+            if let Some(t) = until {
+                q.append_pair("until", &t.to_string());
+            }
+            q.append_pair("access_token", &self.access_token);
+        }
+        self.fetch_feed_url(url.as_str())
     }
 
     fn fetch_feed_url(&self, url: &str) -> Result<Vec<Post>> {
         let resp: GraphFeedResponse = ureq::get(url)
             .call()
-            .map_err(|e| CoreError::Api(format!("Network error: {e}")))?
+            .map_err(|e| match e {
+                ureq::Error::Status(code, _) => {
+                    CoreError::Api(format!("Facebook returned HTTP {code}"))
+                }
+                ureq::Error::Transport(_) => {
+                    CoreError::Api("Facebook network request failed".into())
+                }
+            })?
             .into_json()
             .map_err(|e| CoreError::Api(format!("Invalid API response: {e}")))?;
 
@@ -146,7 +193,14 @@ impl GraphApiClient {
         }
         let me: MeResp = ureq::get(&url)
             .call()
-            .map_err(|e| CoreError::Api(format!("Network error: {e}")))?
+            .map_err(|e| match e {
+                ureq::Error::Status(code, _) => {
+                    CoreError::Api(format!("Facebook returned HTTP {code}"))
+                }
+                ureq::Error::Transport(_) => {
+                    CoreError::Api("Facebook network request failed".into())
+                }
+            })?
             .into_json()
             .map_err(|e| CoreError::Api(format!("Invalid API response: {e}")))?;
         Ok(Author {

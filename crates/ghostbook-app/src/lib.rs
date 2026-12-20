@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use eframe::egui;
 use ghostbook_core::api::{demo_posts, GraphApiClient};
-use ghostbook_core::feed::FeedEngine;
+use ghostbook_core::feed::{plan_feed, prepare_posts, FeedEngine, FeedKind, FeedPlan, RequestGate};
 use ghostbook_core::follows::{Follow, FollowSource};
 use ghostbook_core::models::Post;
 use ghostbook_core::search::{search_follows, search_posts};
@@ -37,7 +37,11 @@ struct GhostbookApp {
     logo: egui::TextureHandle,
     next_refresh: Option<std::time::Instant>,
     startup_refresh: bool,
-    graph_result: Option<std::sync::mpsc::Receiver<Result<Vec<Post>, String>>>,
+    feed_kind: FeedKind,
+    clock_anchor: i64,
+    request_gate: RequestGate,
+    request_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    feed_result: Option<std::sync::mpsc::Receiver<(u64, Vec<Post>, Vec<String>)>>,
     #[cfg(target_os = "android")]
     keyboard_visible: bool,
     feed: FeedEngine,
@@ -47,7 +51,6 @@ struct GhostbookApp {
     status: String,
     status_kind: StatusKind,
     is_loading: bool,
-    public_result: Option<std::sync::mpsc::Receiver<(Vec<Post>, Vec<String>)>>,
     export_result: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     new_follow_id: String,
     new_follow_name: String,
@@ -142,6 +145,8 @@ impl GhostbookApp {
         let has_token = !store.settings.access_token.trim().is_empty();
         let public_mode = store.settings.public_page_mode;
 
+        let clock_anchor = chrono::Utc::now().timestamp()
+            - i64::from(store.settings.clock_hours.clamp(1, 24)) * 3600;
         let logo_png = image::load_from_memory(include_bytes!(
             "../../../android/res/mipmap-xxxhdpi/ic_launcher.png"
         ))
@@ -159,7 +164,11 @@ impl GhostbookApp {
             logo,
             next_refresh: None,
             startup_refresh: true,
-            graph_result: None,
+            feed_kind: FeedKind::Follows,
+            clock_anchor,
+            request_gate: RequestGate::default(),
+            request_cancel: None,
+            feed_result: None,
             #[cfg(target_os = "android")]
             keyboard_visible: false,
             feed: FeedEngine::new(if public_mode {
@@ -183,7 +192,6 @@ impl GhostbookApp {
                 StatusKind::Info
             },
             is_loading: false,
-            public_result: None,
             export_result: None,
             new_follow_id: String::new(),
             new_follow_name: String::new(),
@@ -239,78 +247,102 @@ impl GhostbookApp {
         self.status_kind = kind;
     }
 
+    fn current_plan(&self) -> FeedPlan {
+        plan_feed(
+            self.feed_kind,
+            &self.store.follows.follows,
+            &self.store.settings.people_feed_pages,
+            &self.store.settings.muted_pages,
+            chrono::Utc::now().timestamp(),
+            self.clock_anchor,
+        )
+    }
+
+    /// Detach the previous worker before starting another feed. A generation ID
+    /// also protects against accepting results from a superseded request.
+    fn invalidate_feed(&mut self) {
+        if let Some(cancel) = self.request_cancel.take() {
+            cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.feed_result = None;
+        self.is_loading = false;
+        self.request_gate.advance();
+    }
+
+    fn switch_feed(&mut self, kind: FeedKind) {
+        if kind == self.feed_kind {
+            return;
+        }
+        self.invalidate_feed();
+        self.feed_kind = kind;
+        if kind == FeedKind::Clock {
+            self.clock_anchor = chrono::Utc::now().timestamp()
+                - i64::from(self.store.settings.clock_hours.clamp(1, 24)) * 3600;
+        }
+        self.selected_author = None;
+        self.feed.set_posts(Vec::new());
+        self.refresh_feed();
+    }
+
     fn refresh_feed(&mut self) {
         if self.is_loading {
             return;
         }
         self.schedule_refresh();
-        if self.store.settings.public_page_mode {
-            let now = chrono::Utc::now().timestamp();
-            let follows: Vec<_> = self
-                .store
-                .follows
-                .follows
-                .iter()
-                .filter(|f| {
-                    self.store
-                        .settings
-                        .muted_pages
-                        .get(&f.id)
-                        .map_or(true, |until| *until <= now)
-                })
-                .cloned()
-                .collect();
-            if follows.is_empty() {
-                self.set_status(
-                    StatusKind::Error,
-                    "Add a public page under Follows, or unmute a page.",
-                );
-                return;
-            }
-            let (tx, rx) = std::sync::mpsc::channel();
-            self.public_result = Some(rx);
-            self.is_loading = true;
-            self.set_status(StatusKind::Info, "Loading public pages…");
-            std::thread::spawn(move || {
-                let mut posts = Vec::new();
-                let mut errors = Vec::new();
-                for follow in follows {
-                    match ghostbook_core::public_pages::fetch_page(&follow) {
-                        Ok(mut page) => {
-                            // The feed item belongs to this follow even when a desktop
-                            // fallback reports a different actor for a shared story.
-                            for post in &mut page {
-                                post.author.id = follow.id.clone();
-                            }
-                            posts.append(&mut page)
-                        }
-                        Err(e) => errors.push(format!("{}: {}", follow.name, e)),
-                    }
-                }
-                let _ = tx.send((posts, errors));
-            });
-            return;
-        }
-        let token = self.store.settings.access_token.clone();
-        if token.trim().is_empty() {
-            self.feed.set_posts(demo_posts());
+        let plan = self.current_plan();
+        if plan.pages.is_empty() {
+            self.feed.set_posts(Vec::new());
             self.set_status(
                 StatusKind::Info,
-                "Demo mode — no token configured. Showing sample posts.",
+                if self.feed_kind == FeedKind::People {
+                    "Select followed pages for People below."
+                } else {
+                    "Add or unmute a page under Follows."
+                },
             );
             return;
         }
-        self.is_loading = true;
-        self.set_status(StatusKind::Info, "Loading feed…");
-        let limit = self.store.settings.feed_limit;
+        let public = self.store.settings.public_page_mode;
+        let token = self.store.settings.access_token.clone();
+        if !public && token.trim().is_empty() {
+            self.feed.set_posts(prepare_posts(demo_posts(), &plan));
+            self.set_status(StatusKind::Info, "Demo mode — no Graph API token configured. Sample posts are filtered to selected pages.");
+            return;
+        }
+        let request_id = self.request_gate.advance();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.request_cancel = Some(cancel.clone());
         let (tx, rx) = std::sync::mpsc::channel();
-        self.graph_result = Some(rx);
+        self.feed_result = Some(rx);
+        self.is_loading = true;
+        self.set_status(StatusKind::Info, "Loading selected pages…");
+        let limit = self.store.settings.feed_limit;
         std::thread::spawn(move || {
-            let _ = tx.send(
-                GraphApiClient::new(token)
-                    .fetch_me_feed(limit)
-                    .map_err(|e| e.to_string()),
-            );
+            let mut posts = Vec::new();
+            let mut errors = Vec::new();
+            let client = GraphApiClient::new(token);
+            for follow in &plan.pages {
+                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
+                let fetched = if public {
+                    ghostbook_core::public_pages::fetch_page(follow)
+                } else {
+                    client.fetch_page_posts_until(&follow.id, limit, plan.until)
+                };
+                match fetched {
+                    Ok(mut page) => {
+                        for post in &mut page {
+                            post.author.id = follow.id.clone();
+                        }
+                        posts.append(&mut page);
+                    }
+                    Err(e) => errors.push(format!("{}: {}", follow.name, e)),
+                }
+            }
+            if !cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = tx.send((request_id, prepare_posts(posts, &plan), errors));
+            }
         });
     }
 
@@ -414,34 +446,6 @@ impl eframe::App for GhostbookApp {
                 });
             }
         }
-        if let Some(rx) = &self.graph_result {
-            match rx.try_recv() {
-                Ok(result) => {
-                    self.graph_result = None;
-                    self.is_loading = false;
-                    match result {
-                        Ok(posts) => {
-                            self.feed.set_posts(posts);
-                            self.set_status(
-                                StatusKind::Success,
-                                format!("Feed updated — {} posts loaded.", self.feed.posts.len()),
-                            );
-                        }
-                        Err(e) => {
-                            self.set_status(StatusKind::Error, format!("Refresh failed: {e}"))
-                        }
-                    }
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {
-                    ctx.request_repaint_after(std::time::Duration::from_millis(200))
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.graph_result = None;
-                    self.is_loading = false;
-                    self.set_status(StatusKind::Error, "Feed reader stopped unexpectedly.");
-                }
-            }
-        }
         if let Some(rx) = &self.export_result {
             match rx.try_recv() {
                 Ok(result) => {
@@ -460,34 +464,18 @@ impl eframe::App for GhostbookApp {
                 }
             }
         }
-        if let Some(rx) = &self.public_result {
+        if let Some(rx) = &self.feed_result {
             match rx.try_recv() {
-                Ok((mut posts, errors)) => {
-                    let now = chrono::Utc::now().timestamp();
-                    posts.retain(|post| {
-                        self.store
-                            .follows
-                            .follows
-                            .iter()
-                            .any(|f| f.id == post.author.id)
-                            && self
-                                .store
-                                .settings
-                                .muted_pages
-                                .get(&post.author.id)
-                                .map_or(true, |until| *until <= now)
-                    });
+                Ok((request_id, posts, errors)) => {
+                    self.feed_result = None;
                     self.is_loading = false;
-                    self.public_result = None;
-                    if !posts.is_empty() {
+                    self.request_cancel = None;
+                    if self.request_gate.accepts(request_id) {
+                        // Apply current follows/mutes as well as the captured clock anchor.
+                        let posts = prepare_posts(posts, &self.current_plan());
                         self.feed.set_posts(posts);
                         let count = self.feed.posts.len();
-                        if errors.is_empty() {
-                            self.set_status(
-                                StatusKind::Success,
-                                format!("Public feed updated — {count} posts."),
-                            );
-                        } else {
+                        if !errors.is_empty() {
                             self.set_status(
                                 StatusKind::Error,
                                 format!(
@@ -496,25 +484,24 @@ impl eframe::App for GhostbookApp {
                                     errors.join("; ")
                                 ),
                             );
+                        } else if count == 0 && self.feed_kind == FeedKind::Clock {
+                            self.set_status(StatusKind::Info, "No posts at or before the selected time in the recent posts Facebook returned.");
+                        } else {
+                            self.set_status(
+                                StatusKind::Success,
+                                format!("Feed updated — {count} posts."),
+                            );
                         }
-                    } else {
-                        self.feed.set_posts(Vec::new());
-                        self.set_status(
-                            StatusKind::Error,
-                            format!("No public posts loaded. {}", errors.join("; ")),
-                        );
                     }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {
                     ctx.request_repaint_after(std::time::Duration::from_millis(200))
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.feed_result = None;
+                    self.request_cancel = None;
                     self.is_loading = false;
-                    self.public_result = None;
-                    self.set_status(
-                        StatusKind::Error,
-                        "Public page reader stopped unexpectedly.",
-                    );
+                    self.set_status(StatusKind::Error, "Feed reader stopped unexpectedly.");
                 }
             }
         }
@@ -597,6 +584,94 @@ impl eframe::App for GhostbookApp {
 
 impl GhostbookApp {
     fn show_feed(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            for (kind, label) in [
+                (FeedKind::Follows, "Follows"),
+                (FeedKind::Clock, "Clock"),
+                (FeedKind::People, "People"),
+            ] {
+                if ui
+                    .add(
+                        egui::Button::new(egui::RichText::new(label).size(16.0))
+                            .selected(self.feed_kind == kind)
+                            .min_size(egui::vec2(75.0, 40.0)),
+                    )
+                    .clicked()
+                {
+                    self.switch_feed(kind);
+                }
+            }
+        });
+        if self.feed_kind == FeedKind::Clock {
+            let mut hours = self.store.settings.clock_hours.clamp(1, 24);
+            egui::ComboBox::from_id_source("clock_hours")
+                .selected_text(format!(
+                    "{}h ago · {} UTC",
+                    hours,
+                    chrono::DateTime::from_timestamp(self.clock_anchor, 0)
+                        .map(|d| d.format("%b %d %H:%M").to_string())
+                        .unwrap_or_default()
+                ))
+                .show_ui(ui, |ui| {
+                    for h in 1..=24 {
+                        ui.selectable_value(&mut hours, h, format!("{h}h ago"));
+                    }
+                });
+            if hours != self.store.settings.clock_hours {
+                self.store.settings.clock_hours = hours;
+                self.clock_anchor = chrono::Utc::now().timestamp() - i64::from(hours) * 3600;
+                self.invalidate_feed();
+                self.feed.set_posts(Vec::new());
+                if let Err(e) = self.store.save_settings() {
+                    self.set_status(StatusKind::Error, format!("Could not save clock: {e}"));
+                }
+                self.refresh_feed();
+            }
+            ui.label(theme::caption("Shows available posts at or before this fixed time; Facebook may only return recent posts."));
+        }
+        if self.feed_kind == FeedKind::People {
+            let follows = self.store.follows.sorted();
+            let mut changed = false;
+            ui.menu_button(
+                format!(
+                    "Choose pages ({}) ▾",
+                    self.store.settings.people_feed_pages.len()
+                ),
+                |ui| {
+                    if follows.is_empty() {
+                        ui.label("Add pages under Follows first.");
+                    }
+                    egui::ScrollArea::vertical()
+                        .max_height(250.0)
+                        .show(ui, |ui| {
+                            for page in &follows {
+                                let mut selected =
+                                    self.store.settings.people_feed_pages.contains(&page.id);
+                                if ui.checkbox(&mut selected, &page.name).changed() {
+                                    if selected {
+                                        self.store.settings.people_feed_pages.push(page.id.clone());
+                                    } else {
+                                        self.store
+                                            .settings
+                                            .people_feed_pages
+                                            .retain(|id| id != &page.id);
+                                    }
+                                    changed = true;
+                                }
+                            }
+                        });
+                },
+            );
+            if changed {
+                self.invalidate_feed();
+                self.selected_author = None;
+                self.feed.set_posts(Vec::new());
+                if let Err(e) = self.store.save_settings() {
+                    self.set_status(StatusKind::Error, format!("Could not save People: {e}"));
+                }
+                self.refresh_feed();
+            }
+        }
         // Search: glyph pinned inside the field, clear button always allocated
         // (enabled-gated) so the row never reflows.
         theme::field(ui, |ui| {
@@ -708,27 +783,23 @@ impl GhostbookApp {
 
         // Within each group posts remain newest-first. Pages are alphabetical;
         // chronological day groups are ordered by their newest post.
-        let grouped: Vec<(String, Vec<Post>)> = if self.store.settings.group_by_page {
-            let mut map: std::collections::BTreeMap<(String, String), Vec<Post>> =
-                std::collections::BTreeMap::new();
-            for p in posts {
-                map.entry((p.author.name.to_lowercase(), p.author.id.clone()))
-                    .or_default()
-                    .push(p);
+        let mut grouped: Vec<(String, Vec<Post>)> = Vec::new();
+        for post in posts {
+            // Runs rather than an alphabetic regroup keep global newest-first
+            // order even when the existing page-group option is selected.
+            let label = if self.store.settings.group_by_page {
+                post.author.name.clone()
+            } else {
+                post.day_group()
+            };
+            if let Some((last, items)) = grouped.last_mut() {
+                if *last == label {
+                    items.push(post);
+                    continue;
+                }
             }
-            map.into_values()
-                .map(|ps| (ps[0].author.name.clone(), ps))
-                .collect()
-        } else {
-            let mut map: std::collections::BTreeMap<String, Vec<Post>> =
-                std::collections::BTreeMap::new();
-            for p in posts {
-                map.entry(p.day_group()).or_default().push(p);
-            }
-            let mut groups: Vec<_> = map.into_iter().collect();
-            groups.sort_by(|a, b| b.1[0].created_time.cmp(&a.1[0].created_time));
-            groups
-        };
+            grouped.push((label, vec![post]));
+        }
 
         egui::ScrollArea::vertical()
             .auto_shrink([false; 2])
@@ -1149,6 +1220,10 @@ impl GhostbookApp {
                                             if ui.button("Remove page").clicked() {
                                                 self.store.follows.remove(&follow.id);
                                                 self.store.settings.muted_pages.remove(&follow.id);
+                                                self.store
+                                                    .settings
+                                                    .people_feed_pages
+                                                    .retain(|id| id != &follow.id);
                                                 self.feed
                                                     .posts
                                                     .retain(|post| post.author.id != follow.id);
@@ -1185,7 +1260,7 @@ impl GhostbookApp {
             ui.heading("Help");
             ui.add_space(8.0);
             ui.label(egui::RichText::new("Follow public pages").strong());
-            ui.label("Open Follows. Enter a Facebook page username or page URL and a display name, then tap Add. Return to Feed and tap Refresh to load recent public posts. No Facebook login is needed. Search filters the loaded posts; tap an author to filter by page. Use By time or By page to change feed grouping.");
+            ui.label("Open Follows. Enter a Facebook page username or page URL and a display name, then tap Add. Return to Feed and tap Refresh to load recent public posts. No Facebook login is needed. Search filters the loaded posts; tap an author to filter by page. Choose Follows for all followed pages, Clock for posts at or before a fixed time, or People to select a subset. Use By time or By page to change feed grouping.");
             ui.add_space(8.0);
             ui.label(egui::RichText::new("Import a Facebook backup").strong());
             ui.label("In Facebook, open Accounts Center → Your information and permissions → Download your information. Request your information in JSON format, including friends and followers / pages. Download the resulting ZIP; do not extract it. In Ghostbook, open Follows, enter the ZIP file’s full local path, and tap Import backup zip. Imported entries are saved locally. Android currently requires a readable filesystem path; a Files app document URI is not supported.");
@@ -1245,9 +1320,12 @@ impl GhostbookApp {
             )
             .changed()
         {
+            self.invalidate_feed();
+            self.feed.set_posts(Vec::new());
             if let Err(e) = self.store.save_settings() {
                 self.set_status(StatusKind::Error, format!("Could not save settings: {e}"));
             }
+            self.refresh_feed();
         }
         ui.label(theme::caption("Add page usernames or URLs under Follows, then Refresh. Results depend on Facebook’s public HTML; pages may block access or return no posts."));
         ui.add_space(10.0);

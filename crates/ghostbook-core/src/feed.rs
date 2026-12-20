@@ -89,3 +89,148 @@ pub fn merge_posts(existing: Vec<Post>, incoming: Vec<Post>) -> Result<Vec<Post>
     merged.sort_by(|a, b| b.created_time.cmp(&a.created_time));
     Ok(merged)
 }
+
+/// Monotonic generation for accepting only the most recent feed request.
+#[derive(Debug, Default)]
+pub struct RequestGate(u64);
+impl RequestGate {
+    pub fn advance(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(1);
+        self.0
+    }
+    pub fn accepts(&self, request: u64) -> bool {
+        request == self.0
+    }
+}
+
+/// Feed organization only; no network assumptions are made here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeedKind {
+    Follows,
+    Clock,
+    People,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedPlan {
+    pub pages: Vec<crate::follows::Follow>,
+    /// Inclusive Unix-second upper bound. None means the live feed.
+    pub until: Option<i64>,
+}
+
+pub fn plan_feed(
+    kind: FeedKind,
+    follows: &[crate::follows::Follow],
+    people: &[String],
+    muted: &std::collections::HashMap<String, i64>,
+    now: i64,
+    clock_anchor: i64,
+) -> FeedPlan {
+    let pages = follows
+        .iter()
+        .filter(|p| muted.get(&p.id).map_or(true, |until| *until <= now))
+        .filter(|p| kind != FeedKind::People || people.contains(&p.id))
+        .cloned()
+        .collect();
+    FeedPlan {
+        pages,
+        until: if kind == FeedKind::Clock {
+            Some(clock_anchor.min(now))
+        } else {
+            None
+        },
+    }
+}
+
+/// Filter to the selected pages and inclusive time window before deduplicating.
+pub fn prepare_posts(mut posts: Vec<Post>, plan: &FeedPlan) -> Vec<Post> {
+    use std::collections::HashSet;
+    let authors: HashSet<_> = plan.pages.iter().map(|p| p.id.as_str()).collect();
+    posts.retain(|p| {
+        authors.contains(p.author.id.as_str())
+            && plan.until.map_or(true, |t| {
+                p.created_time
+                    <= chrono::DateTime::from_timestamp(t, 0)
+                        .unwrap_or(chrono::DateTime::<chrono::Utc>::MIN_UTC)
+            })
+    });
+    posts.sort_by(|a, b| {
+        b.created_time
+            .cmp(&a.created_time)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let mut ids = HashSet::new();
+    posts.retain(|p| ids.insert(p.id.clone()));
+    posts
+}
+
+#[cfg(test)]
+mod planning_tests {
+    use super::*;
+    use crate::follows::{Follow, FollowSource};
+    fn page(id: &str) -> Follow {
+        Follow {
+            id: id.into(),
+            name: id.into(),
+            profile_url: None,
+            source: FollowSource::Manual,
+        }
+    }
+    #[test]
+    fn plans_follows_clock_and_people_and_honors_mutes() {
+        let pages = vec![page("a"), page("b"), page("c")];
+        let muted = std::collections::HashMap::from([("b".to_owned(), 500)]);
+        let people = vec!["b".to_owned(), "c".to_owned()];
+        let f = plan_feed(FeedKind::Follows, &pages, &people, &muted, 100, 50);
+        assert_eq!(
+            f.pages.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["a", "c"]
+        );
+        assert_eq!(f.until, None);
+        let c = plan_feed(FeedKind::Clock, &pages, &people, &muted, 100, 50);
+        assert_eq!(c.until, Some(50));
+        assert_eq!(c.pages, f.pages);
+        let p = plan_feed(FeedKind::People, &pages, &people, &muted, 100, 50);
+        assert_eq!(p.pages, vec![page("c")]);
+        assert_eq!(p.until, None);
+        assert_eq!(
+            plan_feed(FeedKind::Clock, &pages, &[], &muted, 100, 200).until,
+            Some(100)
+        );
+    }
+    #[test]
+    fn older_feed_responses_are_rejected_even_after_switching_back() {
+        let mut gate = RequestGate::default();
+        let follows = gate.advance();
+        let clock = gate.advance();
+        let follows_again = gate.advance();
+        assert!(!gate.accepts(follows));
+        assert!(!gate.accepts(clock));
+        assert!(gate.accepts(follows_again));
+    }
+    #[test]
+    fn trims_at_inclusive_anchor_and_deduplicates_newest_first() {
+        let mut p = crate::api::demo_posts()[0].clone();
+        p.author.id = "a".into();
+        p.id = "older".into();
+        p.created_time = chrono::DateTime::from_timestamp(40, 0).unwrap();
+        let mut at = p.clone();
+        at.id = "at".into();
+        at.created_time = chrono::DateTime::from_timestamp(50, 0).unwrap();
+        let mut newer = p.clone();
+        newer.id = "future".into();
+        newer.created_time = chrono::DateTime::from_timestamp(51, 0).unwrap();
+        let mut foreign = p.clone();
+        foreign.id = "other".into();
+        foreign.author.id = "b".into();
+        let plan = FeedPlan {
+            pages: vec![page("a")],
+            until: Some(50),
+        };
+        let got = prepare_posts(vec![p, at.clone(), newer, at, foreign], &plan);
+        assert_eq!(
+            got.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+            vec!["at", "older"]
+        );
+    }
+}

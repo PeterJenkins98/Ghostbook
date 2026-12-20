@@ -21,11 +21,19 @@ pub struct AppSettings {
     /// Seconds between automatic feed refreshes; zero disables periodic refresh.
     #[serde(default = "default_refresh_seconds")]
     pub refresh_seconds: u64,
+    /// Follow IDs explicitly selected for the People feed.
+    #[serde(default)]
+    pub people_feed_pages: Vec<String>,
+    #[serde(default = "default_clock_hours")]
+    pub clock_hours: u8,
     /// Per-follow Unix expiry; i64::MAX means muted until manually unmuted.
     #[serde(default)]
     pub muted_pages: std::collections::HashMap<String, i64>,
 }
 
+fn default_clock_hours() -> u8 {
+    1
+}
 fn default_refresh_seconds() -> u64 {
     60
 }
@@ -39,6 +47,8 @@ impl AppSettings {
             public_page_mode: true,
             group_by_page: false,
             refresh_seconds: 60,
+            people_feed_pages: Vec::new(),
+            clock_hours: 1,
             muted_pages: Default::default(),
         }
     }
