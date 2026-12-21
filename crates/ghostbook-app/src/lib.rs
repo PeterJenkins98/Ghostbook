@@ -2,6 +2,8 @@
 mod android_input;
 mod export;
 mod images;
+#[cfg(not(target_os = "android"))]
+mod player;
 mod theme;
 
 use std::path::PathBuf;
@@ -34,6 +36,8 @@ enum StatusKind {
 struct GhostbookApp {
     store: AppStore,
     images: images::Images,
+    #[cfg(not(target_os = "android"))]
+    player: player::Player,
     logo: egui::TextureHandle,
     next_refresh: Option<std::time::Instant>,
     startup_refresh: bool,
@@ -174,6 +178,8 @@ impl GhostbookApp {
         Self {
             store,
             images: images::Images::default(),
+            #[cfg(not(target_os = "android"))]
+            player: player::Player::default(),
             logo,
             next_refresh: None,
             startup_refresh: true,
@@ -661,6 +667,8 @@ impl eframe::App for GhostbookApp {
                 }
             }
         }
+        #[cfg(not(target_os = "android"))]
+        self.player.show(ctx);
         // --- Top bar: brand left; tabs + refresh right, refresh rightmost ---
         egui::TopBottomPanel::top("top_panel").show(ctx, |ui| {
             // Keep controls below Android status bar / camera cutout.
@@ -1127,13 +1135,33 @@ impl GhostbookApp {
                             }
                         }
                     }
+                    #[cfg(not(target_os = "android"))]
+                    if post.attachments.iter().any(|a| {
+                        matches!(
+                            a.media_type.as_deref(),
+                            Some("video_thumbnail" | "video" | "video_stream")
+                        )
+                    }) {
+                        if ui.button("▶ Play video in Ghostbook").clicked() {
+                            let direct = post
+                                .attachments
+                                .iter()
+                                .find(|a| a.media_type.as_deref() == Some("video_stream"))
+                                .and_then(|a| a.url.as_deref());
+                            self.player.open(post.permalink.as_deref().or(direct));
+                        }
+                    }
                     if post
                         .attachments
                         .iter()
                         .any(|a| a.media_type.as_deref() == Some("video_thumbnail"))
                     {
                         let hint = if post.permalink.is_some() {
-                            "Video preview — in-app player not available yet."
+                            if cfg!(target_os = "android") {
+                                "Video preview — Android playback is not yet available."
+                            } else {
+                                "Video preview — use Play to try the public video link."
+                            }
                         } else {
                             "Video preview — Facebook did not provide a video permalink."
                         };

@@ -4,6 +4,7 @@ Section: net
 Priority: optional
 Architecture: amd64
 Maintainer: Ghostbook contributors <ghostbook@arena.local>
+Recommends: yt-dlp, ffmpeg
 Depends: libc6 (>= 2.39), libx11-6, libxcb1, libxcursor1, libxi6, libxrandr2, libxkbcommon0, libgl1, libegl1, libwayland-client0
 Description: Read-only time-based Facebook feed client (Rust)
  Ghostbook is a free and open-source (MIT), read-only, time-based

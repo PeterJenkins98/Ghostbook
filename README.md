@@ -88,3 +88,7 @@ MIT — see [LICENSE](LICENSE). The public-page reader adapts T-Post’s MIT-lic
 ## Disclaimer
 
 Not affiliated with Meta Platforms, Inc. Facebook is a trademark of Meta. Use responsibly and in accordance with Facebook’s Terms and the Graph API policies.
+
+### Desktop video playback
+
+When a post contains a video permalink or direct Facebook video stream, use **Play video in Ghostbook**. On Linux/BSD this uses `yt-dlp`, `ffmpeg` and `ffplay` from PATH; Debian installs these as recommended packages. You can paste a public video permalink into the player when the feed only supplies a preview. Videos that Facebook does not expose cannot be played. Android playback is not yet implemented.

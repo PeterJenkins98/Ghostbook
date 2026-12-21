@@ -167,6 +167,26 @@ fn fetch_plugin(agent: &ureq::Agent, canonical: &str, follow: &Follow) -> Result
     Ok(posts)
 }
 
+/// Accept only direct HTTPS Facebook/CDN media addresses, not still images.
+fn is_facebook_video_stream(input: &str) -> bool {
+    let Ok(url) = Url::parse(input) else {
+        return false;
+    };
+    let host = url.host_str().unwrap_or("");
+    let path = url.path().to_ascii_lowercase();
+    url.scheme() == "https"
+        && (host == "fbcdn.net"
+            || host.ends_with(".fbcdn.net")
+            || host == "facebook.com"
+            || host.ends_with(".facebook.com"))
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && ![".jpg", ".jpeg", ".png", ".webp", ".gif"]
+            .iter()
+            .any(|e| path.ends_with(e))
+}
+
 /// Extract the JSON props following the plugin component marker, even when
 /// embedded inside a JavaScript wrapper rather than an application/json script.
 pub fn parse_plugin(html: &str, canonical: &str, follow: &Follow) -> Vec<Post> {
@@ -261,6 +281,19 @@ pub fn parse_plugin(html: &str, canonical: &str, follow: &Follow) -> Vec<Post> {
         .iter()
         .filter_map(|key| entry.get(*key).and_then(Value::as_str))
         .find(|url| is_video && crate::oembed::validate_video_url(url).is_ok());
+        // T-Post treats these keys as possible direct video streams, never as
+        // thumbnails. Keep only HTTPS Facebook/CDN addresses.
+        let direct_video = [
+            "browser_native_hd_url",
+            "browser_native_sd_url",
+            "playable_url_quality_hd",
+            "playable_url",
+            "video_url",
+            "videoUrl",
+        ]
+        .iter()
+        .filter_map(|key| entry.get(*key).and_then(Value::as_str))
+        .find(|url| is_video && is_facebook_video_stream(url));
         let mut attachments: Vec<Attachment> = photos
             .iter()
             .filter(|u| {
@@ -288,6 +321,13 @@ pub fn parse_plugin(html: &str, canonical: &str, follow: &Follow) -> Vec<Post> {
                 ),
             })
             .collect();
+        if let Some(url) = direct_video {
+            attachments.push(Attachment {
+                url: Some(url.to_owned()),
+                media_type: Some("video_stream".into()),
+                title: Some("Facebook video stream".into()),
+            });
+        }
         if let Some(url) = video_permalink {
             attachments.push(Attachment {
                 url: Some(url.to_owned()),
@@ -489,6 +529,22 @@ mod tests {
         assert_eq!(posts[1].reaction_count, None);
         assert!(posts[0].permalink.is_none());
         assert_eq!(posts[1].message, "Shared from Other: Shared news");
+    }
+    #[test]
+    fn extracts_real_video_keys_but_never_uses_a_still_as_video() {
+        let html = r#"<script>"PagePluginV2.react" "props":{"pageName":"Example","timelinePosts":[{"message":"Video","createdTime":1700000000,"attachmentType":"video","photoURL":"https://scontent.fbcdn.net/cover.jpg","playable_url":"https://video.xx.fbcdn.net/clip.mp4?sig=123"}]}</script>"#;
+        let posts = parse_plugin(html, "https://www.facebook.com/example/", &follow());
+        assert!(posts[0]
+            .attachments
+            .iter()
+            .any(|a| a.media_type.as_deref() == Some("video_stream")
+                && a.url.as_deref() == Some("https://video.xx.fbcdn.net/clip.mp4?sig=123")));
+        assert!(!is_facebook_video_stream(
+            "https://video.xx.fbcdn.net/cover.jpg"
+        ));
+        assert!(!is_facebook_video_stream(
+            "https://fbcdn.net.evil.test/clip.mp4"
+        ));
     }
     #[test]
     fn uses_public_video_permalink_not_the_thumbnail() {
