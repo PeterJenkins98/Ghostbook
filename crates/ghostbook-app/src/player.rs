@@ -257,8 +257,8 @@ impl Player {
         if !self.open || self.inline_post.as_deref() != Some(post_id) {
             return false;
         }
-        if self.input.is_empty() || (!facebook_url(&self.input) && !trusted_stream(&self.input)) {
-            ui.label("Facebook did not provide a playable link. Paste one:");
+        if self.worker.is_none() {
+            ui.label("Enter a public Facebook video or post link:");
             ui.text_edit_singleline(&mut self.input);
             if ui.button("Play").clicked() {
                 self.play();
@@ -268,6 +268,9 @@ impl Player {
         if let Some(tex) = &self.texture {
             let w = ui.available_width().clamp(1.0, 640.0);
             ui.image((tex.id(), egui::vec2(w, w * 360.0 / 640.0)));
+        }
+        if self.message == "Video ended." && ui.button("Play again").clicked() {
+            self.play();
         }
         if ui.button("Stop video").clicked() {
             self.stop();
