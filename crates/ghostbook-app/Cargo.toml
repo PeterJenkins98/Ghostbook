@@ -1,6 +1,6 @@
 [package]
 name = "ghostbook-app"
-version = "0.1.13"
+version = "0.1.14"
 edition = "2021"
 license = "MIT"
 description = "Ghostbook read-only Facebook feed client (egui)"
