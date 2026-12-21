@@ -236,20 +236,37 @@ fn save_media(bytes: &[u8], filename: &str, video: bool) -> bool {
         if uri.is_null() {
             return Err(jni::errors::Error::NullPtr("MediaStore insert"));
         }
-        let stream = env
-            .call_method(
+        let written = (|| -> jni::errors::Result<()> {
+            let stream = env
+                .call_method(
+                    &resolver,
+                    "openOutputStream",
+                    "(Landroid/net/Uri;)Ljava/io/OutputStream;",
+                    &[JValue::Object(&uri)],
+                )?
+                .l()?;
+            if stream.is_null() {
+                return Err(jni::errors::Error::NullPtr("MediaStore output"));
+            }
+            let data = env.byte_array_from_slice(bytes)?;
+            env.call_method(&stream, "write", "([B)V", &[JValue::Object(&data)])?;
+            env.call_method(&stream, "close", "()V", &[])?;
+            Ok(())
+        })();
+        if let Err(err) = written {
+            let _ = env.exception_clear();
+            let _ = env.call_method(
                 &resolver,
-                "openOutputStream",
-                "(Landroid/net/Uri;)Ljava/io/OutputStream;",
-                &[JValue::Object(&uri)],
-            )?
-            .l()?;
-        if stream.is_null() {
-            return Err(jni::errors::Error::NullPtr("MediaStore output"));
+                "delete",
+                "(Landroid/net/Uri;Ljava/lang/String;[Ljava/lang/String;)I",
+                &[
+                    JValue::Object(&uri),
+                    JValue::Object(&JObject::null()),
+                    JValue::Object(&JObject::null()),
+                ],
+            );
+            return Err(err);
         }
-        let data = env.byte_array_from_slice(bytes)?;
-        env.call_method(&stream, "write", "([B)V", &[JValue::Object(&data)])?;
-        env.call_method(&stream, "close", "()V", &[])?;
         Ok(())
     })
     .is_some()

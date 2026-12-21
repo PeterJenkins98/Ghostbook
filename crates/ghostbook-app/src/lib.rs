@@ -70,6 +70,8 @@ struct GhostbookApp {
     android_inline_rect: Option<egui::Rect>,
     #[cfg(target_os = "android")]
     android_inline_last: Option<([i32; 4], bool)>,
+    #[cfg(target_os = "android")]
+    android_inline_seen: bool,
     feed: FeedEngine,
     refresh_inbox: RefreshInbox,
     scroll_to_top: bool,
@@ -216,6 +218,8 @@ impl GhostbookApp {
             android_inline_rect: None,
             #[cfg(target_os = "android")]
             android_inline_last: None,
+            #[cfg(target_os = "android")]
+            android_inline_seen: false,
             feed: FeedEngine::new(if public_mode {
                 Vec::new()
             } else {
@@ -930,12 +934,23 @@ impl eframe::App for GhostbookApp {
             android_input::close_inline_video();
             self.android_inline_last = None;
         }
+        #[cfg(target_os = "android")]
+        {
+            self.android_inline_seen = false;
+        }
         egui::CentralPanel::default().show(ctx, |ui| match self.tab {
             Tab::Feed => self.show_feed(ui),
             Tab::Follows => self.show_follows(ui),
             Tab::Settings => self.show_settings(ui),
             Tab::Help => self.show_help(ui),
         });
+        #[cfg(target_os = "android")]
+        if self.android_inline_post.is_some() && !self.android_inline_seen {
+            if let Some((bounds, true)) = self.android_inline_last {
+                android_input::move_inline_video(bounds, false);
+                self.android_inline_last = Some((bounds, false));
+            }
+        }
         if let Some(url) = self.fullscreen_image.clone() {
             if let Some(tex) = self.images.texture(&url) {
                 let screen = ctx.screen_rect();
@@ -1468,6 +1483,7 @@ impl GhostbookApp {
                                         {
                                             if self.android_inline_post.as_deref() == Some(&post.id)
                                             {
+                                                self.android_inline_seen = true;
                                                 self.android_inline_rect = Some(response.rect);
                                                 let visible =
                                                     ui.clip_rect().contains_rect(response.rect)
@@ -1518,6 +1534,12 @@ impl GhostbookApp {
                                             }
                                         }
                                     } else if response.double_clicked() {
+                                        #[cfg(target_os = "android")]
+                                        {
+                                            android_input::close_inline_video();
+                                            self.android_inline_post = None;
+                                            self.android_inline_last = None;
+                                        }
                                         self.fullscreen_image = Some(url.clone());
                                         self.fullscreen_opened = Some(std::time::Instant::now());
                                     }
@@ -1532,6 +1554,7 @@ impl GhostbookApp {
                         );
                         #[cfg(target_os = "android")]
                         if self.android_inline_post.as_deref() == Some(post.id.as_str()) {
+                            self.android_inline_seen = true;
                             self.android_inline_rect = Some(response.rect);
                             let visible = ui.clip_rect().contains_rect(response.rect)
                                 && self.tab == Tab::Feed;
