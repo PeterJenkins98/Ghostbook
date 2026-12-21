@@ -410,7 +410,7 @@ fn collect(v: &Value, follow: &Follow, out: &mut Vec<Post>, seen: &mut HashSet<S
                 v.pointer("/comet_sections/content/story/wwwURL").or_else(|| v.pointer("/comet_sections/content/story/url")).and_then(Value::as_str),
             ) {
                 if let Some(time) = DateTime::from_timestamp(timestamp, 0) {
-                    push_post(text, time, link, follow, out, seen);
+                    push_post(text, time, link, follow, out, seen, v);
                 }
             }
             let text = map
@@ -436,7 +436,7 @@ fn collect(v: &Value, follow: &Follow, out: &mut Vec<Post>, seen: &mut HashSet<S
                 .or_else(|| map.get("wwwURL"))
                 .and_then(Value::as_str);
             if let (Some(text), Some(time), Some(link)) = (text, time, link) {
-                push_post(text, time, link, follow, out, seen);
+                push_post(text, time, link, follow, out, seen, v);
             }
             for value in map.values() {
                 collect(value, follow, out, seen);
@@ -453,6 +453,7 @@ fn push_post(
     follow: &Follow,
     out: &mut Vec<Post>,
     seen: &mut HashSet<String>,
+    story: &Value,
 ) {
     if text.trim().is_empty() {
         return;
@@ -474,6 +475,67 @@ fn push_post(
     if !seen.insert(link.to_owned()) {
         return;
     }
+    let mut direct_video = None;
+    let mut declared_video = false;
+    fn find_video(value: &Value, depth: usize, direct: &mut Option<String>, declared: &mut bool) {
+        if depth > 32 {
+            return;
+        }
+        match value {
+            Value::Array(items) => {
+                for item in items {
+                    find_video(item, depth + 1, direct, declared);
+                }
+            }
+            Value::Object(map) => {
+                if map.get("__typename").and_then(Value::as_str) == Some("Comment") {
+                    return;
+                }
+                if map.get("__typename").and_then(Value::as_str) == Some("Video") {
+                    *declared = true;
+                }
+                if direct.is_none() {
+                    for key in [
+                        "browser_native_hd_url",
+                        "browser_native_sd_url",
+                        "playable_url_quality_hd",
+                        "playable_url",
+                        "video_url",
+                        "videoUrl",
+                    ] {
+                        if let Some(url) = map
+                            .get(key)
+                            .and_then(Value::as_str)
+                            .filter(|url| is_facebook_video_stream(url))
+                        {
+                            *direct = Some(url.to_owned());
+                            break;
+                        }
+                    }
+                }
+                for child in map.values() {
+                    find_video(child, depth + 1, direct, declared);
+                }
+            }
+            _ => {}
+        }
+    }
+    find_video(story, 0, &mut direct_video, &mut declared_video);
+    let mut attachments = Vec::new();
+    if declared_video || direct_video.is_some() {
+        attachments.push(Attachment {
+            url: Some(link.to_owned()),
+            media_type: Some("video".into()),
+            title: Some("Facebook video".into()),
+        });
+    }
+    if let Some(url) = direct_video {
+        attachments.push(Attachment {
+            url: Some(url),
+            media_type: Some("video_stream".into()),
+            title: Some("Facebook video stream".into()),
+        });
+    }
     out.push(Post {
         id: link.to_owned(),
         author: Author {
@@ -484,7 +546,7 @@ fn push_post(
         message: text.to_owned(),
         created_time: time,
         permalink: Some(link.to_owned()),
-        attachments: vec![],
+        attachments,
         like_count: None,
         comment_count: None,
         reaction_count: None,
@@ -529,6 +591,17 @@ mod tests {
         assert_eq!(posts[1].reaction_count, None);
         assert!(posts[0].permalink.is_none());
         assert_eq!(posts[1].message, "Shared from Other: Shared news");
+    }
+    #[test]
+    fn desktop_story_preserves_direct_video_without_comment_media() {
+        let html = r#"<script>{"message":"Video","creation_time":1700000000,"url":"https://www.facebook.com/example/posts/123","attachments":[{"__typename":"Video","playable_url":"https://video.xx.fbcdn.net/clip.mp4"}],"comments":[{"__typename":"Comment","video_url":"https://video.xx.fbcdn.net/comment.mp4"}]}</script>"#;
+        let posts = parse_page(html, &follow());
+        assert_eq!(posts.len(), 1);
+        assert!(posts[0]
+            .attachments
+            .iter()
+            .any(|a| a.media_type.as_deref() == Some("video_stream")
+                && a.url.as_deref() == Some("https://video.xx.fbcdn.net/clip.mp4")));
     }
     #[test]
     fn extracts_real_video_keys_but_never_uses_a_still_as_video() {
