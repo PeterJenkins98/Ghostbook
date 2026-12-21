@@ -10,7 +10,9 @@ use std::path::PathBuf;
 
 use eframe::egui;
 use ghostbook_core::api::{demo_posts, GraphApiClient};
-use ghostbook_core::feed::{plan_feed, prepare_posts, FeedEngine, FeedKind, FeedPlan, RequestGate};
+use ghostbook_core::feed::{
+    plan_feed, prepare_posts, FeedEngine, FeedKind, FeedPlan, RefreshInbox, RequestGate,
+};
 use ghostbook_core::follows::{Follow, FollowSource};
 use ghostbook_core::models::Post;
 use ghostbook_core::search::{search_follows, search_posts};
@@ -62,7 +64,17 @@ struct GhostbookApp {
     keyboard_visible: bool,
     #[cfg(target_os = "android")]
     video_input: Option<String>,
+    #[cfg(target_os = "android")]
+    android_inline_post: Option<String>,
+    #[cfg(target_os = "android")]
+    android_inline_rect: Option<egui::Rect>,
+    #[cfg(target_os = "android")]
+    android_inline_last: Option<([i32; 4], bool)>,
     feed: FeedEngine,
+    refresh_inbox: RefreshInbox,
+    scroll_to_top: bool,
+    fullscreen_image: Option<String>,
+    fullscreen_opened: Option<std::time::Instant>,
     tab: Tab,
     search_query: String,
     follows_query: String,
@@ -198,11 +210,21 @@ impl GhostbookApp {
             keyboard_visible: false,
             #[cfg(target_os = "android")]
             video_input: None,
+            #[cfg(target_os = "android")]
+            android_inline_post: None,
+            #[cfg(target_os = "android")]
+            android_inline_rect: None,
+            #[cfg(target_os = "android")]
+            android_inline_last: None,
             feed: FeedEngine::new(if public_mode {
                 Vec::new()
             } else {
                 demo_posts()
             }),
+            refresh_inbox: RefreshInbox::default(),
+            scroll_to_top: false,
+            fullscreen_image: None,
+            fullscreen_opened: None,
             tab: Tab::Feed,
             search_query: String::new(),
             follows_query: String::new(),
@@ -269,6 +291,46 @@ impl GhostbookApp {
         });
     }
 
+    fn save_attachment(&mut self, url: String) {
+        if self.export_result.is_some() {
+            self.set_status(StatusKind::Info, "An image is already being saved.");
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.export_result = Some(rx);
+        self.set_status(StatusKind::Info, "Saving attachment…");
+        std::thread::spawn(move || {
+            let result = images::download_png(&url)
+                .ok_or_else(|| "Could not load the image attachment.".to_owned())
+                .and_then(|data| {
+                    let name = format!(
+                        "ghostbook-attachment-{}.png",
+                        chrono::Utc::now().format("%Y%m%d-%H%M%S-%3f")
+                    );
+                    #[cfg(target_os = "android")]
+                    {
+                        if android_input::save_image(&data, &name) {
+                            Ok(format!("Saved to Pictures/Ghostbook/{name}"))
+                        } else {
+                            Err("Could not save image; Android 10 or later is required.".to_owned())
+                        }
+                    }
+                    #[cfg(not(target_os = "android"))]
+                    {
+                        let folder = dirs::picture_dir()
+                            .or_else(dirs::home_dir)
+                            .ok_or("Cannot locate Pictures or home folder")?
+                            .join("Ghostbook");
+                        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+                        let path = folder.join(name);
+                        std::fs::write(&path, data).map_err(|e| e.to_string())?;
+                        Ok(format!("Saved {}", path.display()))
+                    }
+                });
+            let _ = tx.send(result);
+        });
+    }
+
     fn set_status(&mut self, kind: StatusKind, msg: impl Into<String>) {
         self.status = msg.into();
         self.status_kind = kind;
@@ -296,12 +358,79 @@ impl GhostbookApp {
         self.request_gate.advance();
     }
 
+    #[cfg(target_os = "android")]
+    fn video_bounds(rect: egui::Rect, pixels_per_point: f32) -> [i32; 4] {
+        [
+            (rect.min.x * pixels_per_point).round() as i32,
+            (rect.min.y * pixels_per_point).round() as i32,
+            (rect.width() * pixels_per_point).round() as i32,
+            (rect.height() * pixels_per_point).round() as i32,
+        ]
+    }
+    #[cfg(target_os = "android")]
+    fn start_android_video(&mut self, url: &str, ctx: &egui::Context) -> bool {
+        let direct = ghostbook_core::public_pages::is_facebook_video_stream(url)
+            && url::Url::parse(url)
+                .ok()
+                .and_then(|u| {
+                    u.host_str()
+                        .map(|h| h == "fbcdn.net" || h.ends_with(".fbcdn.net"))
+                })
+                .unwrap_or(false);
+        let permalink = url::Url::parse(url).ok().is_some_and(|u| {
+            u.scheme() == "https"
+                && matches!(
+                    u.host_str(),
+                    Some(
+                        "facebook.com" | "www.facebook.com" | "m.facebook.com" | "web.facebook.com"
+                    )
+                )
+                && u.port().is_none()
+                && u.username().is_empty()
+                && u.password().is_none()
+                && (u.path().contains("/videos/")
+                    || u.path().contains("/reel/")
+                    || u.path().contains("/posts/")
+                    || (u.path().trim_end_matches('/') == "/watch"
+                        && u.query_pairs().any(|(k, v)| k == "v" && !v.is_empty())))
+        });
+        if !direct && !permalink {
+            self.set_status(
+                StatusKind::Error,
+                "Enter a public Facebook video permalink or video stream.",
+            );
+            return false;
+        }
+        let Some(rect) = self.android_inline_rect else {
+            self.set_status(StatusKind::Error, "Video preview is no longer visible.");
+            return false;
+        };
+        let bounds = Self::video_bounds(rect, ctx.pixels_per_point());
+        if android_input::open_inline_video(url, direct, bounds) {
+            self.android_inline_last = Some((bounds, true));
+            true
+        } else {
+            self.set_status(StatusKind::Error, "Android player bridge unavailable.");
+            false
+        }
+    }
+
     fn switch_feed(&mut self, kind: FeedKind) {
         if kind == self.feed_kind {
             return;
         }
         self.invalidate_feed();
+        #[cfg(target_os = "android")]
+        {
+            android_input::close_inline_video();
+            self.android_inline_post = None;
+            self.android_inline_rect = None;
+            self.android_inline_last = None;
+        }
         self.feed_kind = kind;
+        self.refresh_inbox = RefreshInbox::default();
+        self.older_cursors.clear();
+        self.scroll_to_top = true;
         self.selected_page = None;
         self.visible_posts = usize::from(self.store.settings.posts_per_load.clamp(1, 50));
         if kind == FeedKind::Clock {
@@ -347,7 +476,6 @@ impl GhostbookApp {
             self.set_status(StatusKind::Info, "Demo mode — no Graph API token configured. Sample posts are filtered to selected pages.");
             return;
         }
-        self.older_cursors.clear();
         self.auto_paging_paused = false;
         let request_id = self.request_gate.advance();
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -542,6 +670,10 @@ impl GhostbookApp {
                     if self.feed_kind == FeedKind::Pages {
                         self.feed_kind = FeedKind::Follows;
                         self.selected_page = None;
+                        self.refresh_inbox = RefreshInbox::default();
+                        self.feed.set_posts(Vec::new());
+                        self.older_cursors.clear();
+                        self.scroll_to_top = true;
                     }
                     self.refresh_feed();
                 }
@@ -575,6 +707,10 @@ impl GhostbookApp {
             if self.feed_kind == FeedKind::Pages {
                 self.feed_kind = FeedKind::Follows;
                 self.selected_page = None;
+                self.refresh_inbox = RefreshInbox::default();
+                self.feed.set_posts(Vec::new());
+                self.older_cursors.clear();
+                self.scroll_to_top = true;
             }
             self.refresh_feed();
         } else {
@@ -628,18 +764,27 @@ impl eframe::App for GhostbookApp {
                     if self.request_gate.accepts(request_id) {
                         // Apply current follows/mutes as well as the captured clock anchor.
                         let mut posts = prepare_posts(posts, &self.current_plan());
-                        if append {
-                            posts.extend(self.feed.posts.clone());
-                        }
-                        let posts = prepare_posts(posts, &self.current_plan());
-                        self.older_cursors = cursors;
                         self.auto_paging_paused = append && !errors.is_empty();
                         if append {
+                            self.refresh_inbox.remember(&posts);
+                            posts.extend(self.feed.posts.clone());
+                            self.feed
+                                .set_posts(prepare_posts(posts, &self.current_plan()));
+                            self.older_cursors = cursors;
                             self.visible_posts = self.visible_posts.saturating_add(usize::from(
                                 self.store.settings.posts_per_load.clamp(1, 50),
                             ));
+                        } else if !self.refresh_inbox.initialized() {
+                            if !posts.is_empty() || errors.is_empty() {
+                                self.refresh_inbox.seed(&posts);
+                            }
+                            self.feed.set_posts(posts);
+                            self.older_cursors = cursors;
+                        } else {
+                            // Never change the displayed list beneath the reader.
+                            // Newly discovered posts are staged until tapped.
+                            self.refresh_inbox.stage(posts);
                         }
-                        self.feed.set_posts(posts);
                         let count = self.feed.posts.len();
                         if !errors.is_empty() {
                             self.set_status(
@@ -674,23 +819,23 @@ impl eframe::App for GhostbookApp {
         #[cfg(target_os = "android")]
         if let Some(mut video_url) = self.video_input.take() {
             let mut keep = true;
-            egui::Window::new("Play Facebook video").collapsible(false).show(ctx, |ui| {
-                ui.label("Paste a public Facebook video or post link:");
-                let response=ui.text_edit_singleline(&mut video_url);
-                android_input::paste_menu(&response, &mut video_url);
-                ui.horizontal(|ui| {
-                    if ui.button("Play").clicked() {
-                        let raw=video_url.trim();
-                        let direct=ghostbook_core::public_pages::is_facebook_video_stream(raw)
-                            && url::Url::parse(raw).ok().and_then(|u|u.host_str().map(|h|h.ends_with("fbcdn.net"))).unwrap_or(false);
-                        let permalink=url::Url::parse(raw).ok().is_some_and(|u| u.scheme()=="https" && matches!(u.host_str(),Some("facebook.com"|"www.facebook.com"|"m.facebook.com"|"web.facebook.com")) && u.port().is_none() && u.username().is_empty() && u.password().is_none() && (u.path().contains("/videos/") || u.path().contains("/reel/") || u.path().contains("/posts/") || (u.path().trim_end_matches('/')=="/watch" && u.query_pairs().any(|(k,v)| k=="v" && !v.is_empty()))));
-                        if !direct && !permalink { self.set_status(StatusKind::Error,"Enter a public Facebook video permalink or video stream."); }
-                        else if android_input::play_video(raw,direct) { keep=false; }
-                        else { self.set_status(StatusKind::Error,"Android player bridge unavailable. Rebuild the APK with the video-player scripts."); }
-                    }
-                    if ui.button("Cancel").clicked() { keep=false; }
+            egui::Window::new("Play Facebook video")
+                .collapsible(false)
+                .show(ctx, |ui| {
+                    ui.label("Paste a public Facebook video or post link:");
+                    let response = ui.text_edit_singleline(&mut video_url);
+                    android_input::paste_menu(&response, &mut video_url);
+                    ui.horizontal(|ui| {
+                        if ui.button("Play").clicked() {
+                            if self.start_android_video(video_url.trim(), ctx) {
+                                keep = false;
+                            }
+                        }
+                        if ui.button("Cancel").clicked() {
+                            keep = false;
+                        }
+                    });
                 });
-            });
             if keep {
                 self.video_input = Some(video_url);
             }
@@ -753,12 +898,53 @@ impl eframe::App for GhostbookApp {
             });
         });
 
+        #[cfg(target_os = "android")]
+        if self.tab != Tab::Feed && self.android_inline_post.take().is_some() {
+            android_input::close_inline_video();
+            self.android_inline_last = None;
+        }
         egui::CentralPanel::default().show(ctx, |ui| match self.tab {
             Tab::Feed => self.show_feed(ui),
             Tab::Follows => self.show_follows(ui),
             Tab::Settings => self.show_settings(ui),
             Tab::Help => self.show_help(ui),
         });
+        if let Some(url) = self.fullscreen_image.clone() {
+            if let Some(tex) = self.images.texture(&url) {
+                let screen = ctx.screen_rect();
+                let mut close = false;
+                egui::Area::new(egui::Id::new("fullscreen-picture"))
+                    .order(egui::Order::Tooltip)
+                    .fixed_pos(screen.min)
+                    .show(ctx, |ui| {
+                        let (rect, response) =
+                            ui.allocate_exact_size(screen.size(), egui::Sense::click());
+                        ui.painter().rect_filled(rect, 0.0, egui::Color32::BLACK);
+                        let size = tex.size_vec2();
+                        let scale = (rect.width() / size.x).min(rect.height() / size.y);
+                        let target = egui::Rect::from_center_size(rect.center(), size * scale);
+                        ui.painter().image(
+                            tex.id(),
+                            target,
+                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                            egui::Color32::WHITE,
+                        );
+                        if response.clicked()
+                            && self.fullscreen_opened.is_some_and(|t| {
+                                t.elapsed() > std::time::Duration::from_millis(300)
+                            })
+                        {
+                            close = true;
+                        }
+                    });
+                if close {
+                    self.fullscreen_image = None;
+                    self.fullscreen_opened = None;
+                }
+            } else {
+                self.fullscreen_image = None;
+            }
+        }
         #[cfg(target_os = "android")]
         {
             let focused = ctx.wants_keyboard_input();
@@ -816,6 +1002,8 @@ impl GhostbookApp {
                 self.store.settings.clock_hours = hours;
                 self.clock_anchor = chrono::Utc::now().timestamp() - i64::from(hours) * 3600;
                 self.invalidate_feed();
+                self.refresh_inbox = RefreshInbox::default();
+                self.scroll_to_top = true;
                 self.feed.set_posts(Vec::new());
                 if let Err(e) = self.store.save_settings() {
                     self.set_status(StatusKind::Error, format!("Could not save clock: {e}"));
@@ -843,6 +1031,9 @@ impl GhostbookApp {
                                 .clicked()
                             {
                                 self.invalidate_feed();
+                                self.refresh_inbox = RefreshInbox::default();
+                                self.older_cursors.clear();
+                                self.scroll_to_top = true;
                                 self.selected_page = Some(follow.id.clone());
                                 self.feed.set_posts(Vec::new());
                                 self.search_query.clear();
@@ -869,6 +1060,28 @@ impl GhostbookApp {
             if self.selected_page.is_none() {
                 return;
             }
+        }
+        if self.refresh_inbox.count() > 0 {
+            let count = self.refresh_inbox.count();
+            let pos = egui::pos2(ui.max_rect().center().x - 75.0, ui.max_rect().top() + 4.0);
+            egui::Area::new(egui::Id::new("new-posts-notice"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(pos)
+                .show(ui.ctx(), |ui| {
+                    if ui
+                        .button(format!(
+                            "↑ {count} new post{}",
+                            if count == 1 { "" } else { "s" }
+                        ))
+                        .clicked()
+                    {
+                        let mut posts = self.refresh_inbox.take();
+                        posts.extend(self.feed.posts.clone());
+                        self.feed
+                            .set_posts(prepare_posts(posts, &self.current_plan()));
+                        self.scroll_to_top = true;
+                    }
+                });
         }
         // Search: glyph pinned inside the field, clear button always allocated
         // (enabled-gated) so the row never reflows.
@@ -1005,30 +1218,34 @@ impl GhostbookApp {
             grouped.push((label, vec![post]));
         }
 
-        let scroll = egui::ScrollArea::vertical()
+        let mut scroll_area = egui::ScrollArea::vertical()
             .id_source("feed-posts")
-            .auto_shrink([false; 2])
-            .show(ui, |ui| {
-                // Outer content margin — cards no longer touch the window edge (P0-3).
-                egui::Frame::none()
-                    .inner_margin(egui::Margin::symmetric(10.0, 8.0))
-                    .show(ui, |ui| {
-                        for (day, day_posts) in &grouped {
-                            ui.add_space(8.0);
-                            ui.label(
-                                egui::RichText::new(day)
-                                    .strong()
-                                    .size(13.0)
-                                    .color(theme::ACCENT),
-                            );
-                            ui.add_space(4.0);
-                            for post in day_posts {
-                                self.post_card(ui, post);
-                                ui.add_space(6.0);
-                            }
+            .auto_shrink([false; 2]);
+        if self.scroll_to_top {
+            scroll_area = scroll_area.vertical_scroll_offset(0.0);
+            self.scroll_to_top = false;
+        }
+        let scroll = scroll_area.show(ui, |ui| {
+            // Outer content margin — cards no longer touch the window edge (P0-3).
+            egui::Frame::none()
+                .inner_margin(egui::Margin::symmetric(10.0, 8.0))
+                .show(ui, |ui| {
+                    for (day, day_posts) in &grouped {
+                        ui.add_space(8.0);
+                        ui.label(
+                            egui::RichText::new(day)
+                                .strong()
+                                .size(13.0)
+                                .color(theme::ACCENT),
+                        );
+                        ui.add_space(4.0);
+                        for post in day_posts {
+                            self.post_card(ui, post);
+                            ui.add_space(6.0);
                         }
-                    });
-            });
+                    }
+                });
+        });
         if self.feed_kind == FeedKind::Follows {
             let cached_more = self.visible_posts < total_available;
             let graph_more = !self.older_cursors.is_empty();
@@ -1067,6 +1284,7 @@ impl GhostbookApp {
     fn post_card(&mut self, ui: &mut egui::Ui, post: &Post) {
         let hovered = self.hovered_card.as_deref() == Some(post.id.as_str());
         let mut post_action: Option<u8> = None;
+        let mut attachment_to_save: Option<String> = None;
         let inner = theme::card_frame(hovered).show(ui, |ui| {
             ui.horizontal(|ui| {
                 // Avatar: 26 px, initials 11 px
@@ -1135,6 +1353,45 @@ impl GhostbookApp {
                                     post_action = Some(2);
                                     ui.close_menu();
                                 }
+                                let photos: Vec<_> = post
+                                    .attachments
+                                    .iter()
+                                    .filter(|a| {
+                                        matches!(
+                                            a.media_type.as_deref(),
+                                            Some("photo" | "video_thumbnail")
+                                        ) && a.url.is_some()
+                                    })
+                                    .collect();
+                                if photos.len() == 1 {
+                                    let label = if photos[0].media_type.as_deref()
+                                        == Some("video_thumbnail")
+                                    {
+                                        "Save video preview image"
+                                    } else {
+                                        "Save attachment"
+                                    };
+                                    if ui.button(label).clicked() {
+                                        attachment_to_save = photos[0].url.clone();
+                                        ui.close_menu();
+                                    }
+                                } else if !photos.is_empty() {
+                                    ui.menu_button("Save attachment", |ui| {
+                                        for (i, att) in photos.iter().enumerate() {
+                                            let name = if att.media_type.as_deref()
+                                                == Some("video_thumbnail")
+                                            {
+                                                format!("Video preview {}", i + 1)
+                                            } else {
+                                                format!("Image {}", i + 1)
+                                            };
+                                            if ui.button(name).clicked() {
+                                                attachment_to_save = att.url.clone();
+                                                ui.close_menu();
+                                            }
+                                        }
+                                    });
+                                }
                                 if ui.button("Save post as image").clicked() {
                                     post_action = Some(3);
                                     ui.close_menu();
@@ -1145,56 +1402,122 @@ impl GhostbookApp {
 
                     ui.add(egui::Label::new(egui::RichText::new(&post.message)).wrap());
 
-                    if !post.attachments.is_empty() {
-                        for att in &post.attachments {
-                            if matches!(
-                                att.media_type.as_deref(),
-                                Some("photo" | "video_thumbnail")
-                            ) {
-                                if let Some(url) = &att.url {
-                                    self.images.show(ui, url);
-                                }
-                            }
-                            if let Some(title) = &att.title {
-                                ui.label(theme::caption(format!("{G_ATTACH} {title}")));
-                            }
-                            if let Some(url) = &att.url {
-                                ui.hyperlink_to("Open attachment", url);
-                            }
-                        }
-                    }
-                    if post.attachments.iter().any(|a| {
+                    #[cfg(not(target_os = "android"))]
+                    let video_active = self.player.show_inline(ui, &post.id);
+                    #[cfg(target_os = "android")]
+                    let video_active = false;
+                    let is_video = post.attachments.iter().any(|a| {
                         matches!(
                             a.media_type.as_deref(),
                             Some("video_thumbnail" | "video" | "video_stream")
                         )
-                    }) {
-                        if ui.button("▶ Play video in Ghostbook").clicked() {
-                            let direct = post
-                                .attachments
-                                .iter()
-                                .find(|a| a.media_type.as_deref() == Some("video_stream"))
-                                .and_then(|a| a.url.as_deref());
-                            let link = post.permalink.as_deref().or(direct);
-                            #[cfg(not(target_os = "android"))]
-                            self.player.open(link);
-                            #[cfg(target_os = "android")]
-                            {
-                                self.video_input = Some(link.unwrap_or("").to_owned());
+                    });
+                    let mut has_preview = false;
+                    let mut play = false;
+                    #[cfg(target_os = "android")]
+                    let mut play_rect: Option<egui::Rect> = None;
+                    for att in &post.attachments {
+                        let kind = att.media_type.as_deref();
+                        if matches!(kind, Some("photo" | "video_thumbnail")) {
+                            if kind == Some("video_thumbnail") {
+                                has_preview = true;
+                            }
+                            if kind == Some("video_thumbnail") && video_active {
+                                continue;
+                            }
+                            if let Some(url) = &att.url {
+                                if let Some(response) = self.images.show(ui, url) {
+                                    if kind == Some("video_thumbnail") {
+                                        #[cfg(target_os = "android")]
+                                        {
+                                            if self.android_inline_post.as_deref() == Some(&post.id)
+                                            {
+                                                self.android_inline_rect = Some(response.rect);
+                                                let visible =
+                                                    ui.clip_rect().contains_rect(response.rect)
+                                                        && self.tab == Tab::Feed;
+                                                let bounds = Self::video_bounds(
+                                                    response.rect,
+                                                    ui.ctx().pixels_per_point(),
+                                                );
+                                                if self.android_inline_last
+                                                    != Some((bounds, visible))
+                                                {
+                                                    android_input::move_inline_video(
+                                                        bounds, visible,
+                                                    );
+                                                    self.android_inline_last =
+                                                        Some((bounds, visible));
+                                                }
+                                            }
+                                        }
+                                        let center = response.rect.center();
+                                        let r = 26.0f32
+                                            .min(response.rect.width() * 0.18)
+                                            .min(response.rect.height() * 0.18);
+                                        ui.painter().circle_filled(
+                                            center,
+                                            r,
+                                            egui::Color32::from_black_alpha(140),
+                                        );
+                                        ui.painter().circle_stroke(
+                                            center,
+                                            r,
+                                            egui::Stroke::new(3.0, egui::Color32::WHITE),
+                                        );
+                                        ui.painter().add(egui::Shape::convex_polygon(
+                                            vec![
+                                                center + egui::vec2(-r * 0.28, -r * 0.52),
+                                                center + egui::vec2(-r * 0.28, r * 0.52),
+                                                center + egui::vec2(r * 0.48, 0.0),
+                                            ],
+                                            egui::Color32::WHITE,
+                                            egui::Stroke::NONE,
+                                        ));
+                                        if response.clicked() {
+                                            play = true;
+                                            #[cfg(target_os = "android")]
+                                            {
+                                                play_rect = Some(response.rect);
+                                            }
+                                        }
+                                    } else if response.double_clicked() {
+                                        self.fullscreen_image = Some(url.clone());
+                                        self.fullscreen_opened = Some(std::time::Instant::now());
+                                    }
+                                }
                             }
                         }
                     }
-                    if post
-                        .attachments
-                        .iter()
-                        .any(|a| a.media_type.as_deref() == Some("video_thumbnail"))
+                    if is_video
+                        && !has_preview
+                        && !video_active
+                        && ui.button("▶ Play video").clicked()
                     {
-                        let hint = if post.permalink.is_some() {
-                            "Video preview — use Play to try the public video link."
-                        } else {
-                            "Video preview — Facebook did not provide a video permalink."
-                        };
-                        ui.label(theme::caption(hint));
+                        play = true;
+                    }
+                    if play {
+                        let direct = post
+                            .attachments
+                            .iter()
+                            .find(|a| a.media_type.as_deref() == Some("video_stream"))
+                            .and_then(|a| a.url.as_deref());
+                        let link = post.permalink.as_deref().or(direct);
+                        #[cfg(not(target_os = "android"))]
+                        self.player.open_inline(&post.id, link);
+                        #[cfg(target_os = "android")]
+                        {
+                            self.android_inline_post = Some(post.id.clone());
+                            self.android_inline_rect = play_rect.or(Some(ui.min_rect()));
+                            self.android_inline_last = None;
+                            if let Some(url) = link {
+                                if !self.start_android_video(url, ui.ctx()) {
+                                    self.video_input = Some(url.to_owned());
+                                }
+                            } else {
+                                self.video_input = Some(String::new());
+                            }
+                        }
                     }
                     if post.reaction_count.is_some()
                         || post.comment_count.is_some()
@@ -1219,6 +1542,9 @@ impl GhostbookApp {
             });
         });
 
+        if let Some(url) = attachment_to_save {
+            self.save_attachment(url);
+        }
         match post_action {
             Some(1) => {
                 let link = post.permalink.as_ref().or(post.author.profile_url.as_ref());
@@ -1479,6 +1805,9 @@ impl GhostbookApp {
                                             if ui.button("View posts").clicked() {
                                                 self.invalidate_feed();
                                                 self.feed_kind = FeedKind::Pages;
+                                                self.refresh_inbox = RefreshInbox::default();
+                                                self.older_cursors.clear();
+                                                self.scroll_to_top = true;
                                                 self.selected_page = Some(follow.id.clone());
                                                 self.feed.set_posts(Vec::new());
                                                 self.selected_author = None;
@@ -1603,6 +1932,9 @@ impl GhostbookApp {
             .changed()
         {
             self.invalidate_feed();
+            self.refresh_inbox = RefreshInbox::default();
+            self.older_cursors.clear();
+            self.scroll_to_top = true;
             self.feed.set_posts(Vec::new());
             if let Err(e) = self.store.save_settings() {
                 self.set_status(StatusKind::Error, format!("Could not save settings: {e}"));

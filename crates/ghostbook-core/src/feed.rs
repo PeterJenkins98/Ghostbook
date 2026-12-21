@@ -234,3 +234,63 @@ mod planning_tests {
         );
     }
 }
+
+/// Keep refreshed posts out of the visible timeline until the user chooses to
+/// jump to them. IDs are remembered for the lifetime of the selected feed.
+#[derive(Default)]
+pub struct RefreshInbox {
+    initialized: bool,
+    seen: std::collections::HashSet<String>,
+    pending: std::collections::HashMap<String, Post>,
+}
+impl RefreshInbox {
+    pub fn initialized(&self) -> bool {
+        self.initialized
+    }
+    pub fn seed(&mut self, posts: &[Post]) {
+        self.initialized = true;
+        self.remember(posts);
+    }
+    pub fn remember(&mut self, posts: &[Post]) {
+        for post in posts {
+            self.seen.insert(post.id.clone());
+        }
+    }
+    pub fn stage(&mut self, posts: Vec<Post>) {
+        for post in posts {
+            if self.seen.insert(post.id.clone()) {
+                self.pending.insert(post.id.clone(), post);
+            } else if let Some(old) = self.pending.get_mut(&post.id) {
+                *old = post;
+            }
+        }
+    }
+    pub fn count(&self) -> usize {
+        self.pending.len()
+    }
+    pub fn take(&mut self) -> Vec<Post> {
+        self.pending.drain().map(|(_, p)| p).collect()
+    }
+}
+#[cfg(test)]
+mod refresh_inbox_tests {
+    use super::*;
+    #[test]
+    fn only_unseen_posts_are_queued_once_and_older_loads_are_not_alerted() {
+        let p = crate::api::demo_posts()[0].clone();
+        let mut n = p.clone();
+        n.id = "new".into();
+        let mut old = p.clone();
+        old.id = "old".into();
+        let mut inbox = RefreshInbox::default();
+        assert!(!inbox.initialized());
+        inbox.seed(std::slice::from_ref(&p));
+        inbox.stage(vec![p.clone(), n.clone(), n.clone()]);
+        assert_eq!(inbox.count(), 1);
+        inbox.remember(std::slice::from_ref(&old));
+        inbox.stage(vec![p, n, old]);
+        assert_eq!(inbox.count(), 1);
+        assert_eq!(inbox.take().len(), 1);
+        assert_eq!(inbox.count(), 0);
+    }
+}

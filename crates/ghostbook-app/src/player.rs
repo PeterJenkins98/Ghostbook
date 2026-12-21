@@ -47,6 +47,7 @@ impl Drop for Worker {
 pub struct Player {
     input: String,
     open: bool,
+    inline_post: Option<String>,
     worker: Option<Worker>,
     receiver: Option<mpsc::Receiver<Message>>,
     texture: Option<egui::TextureHandle>,
@@ -241,7 +242,42 @@ fn run(
     }
 }
 impl Player {
+    pub fn open_inline(&mut self, post_id: &str, link: Option<&str>) {
+        self.stop();
+        self.inline_post = Some(post_id.to_owned());
+        self.input = link.unwrap_or("").to_owned();
+        self.open = true;
+        if link.is_some() {
+            self.play();
+        } else {
+            self.message = "Paste a public video permalink to play.".into();
+        }
+    }
+    pub fn show_inline(&mut self, ui: &mut egui::Ui, post_id: &str) -> bool {
+        if !self.open || self.inline_post.as_deref() != Some(post_id) {
+            return false;
+        }
+        if self.input.is_empty() || (!facebook_url(&self.input) && !trusted_stream(&self.input)) {
+            ui.label("Facebook did not provide a playable link. Paste one:");
+            ui.text_edit_singleline(&mut self.input);
+            if ui.button("Play").clicked() {
+                self.play();
+            }
+        }
+        ui.label(&self.message);
+        if let Some(tex) = &self.texture {
+            let w = ui.available_width().clamp(1.0, 640.0);
+            ui.image((tex.id(), egui::vec2(w, w * 360.0 / 640.0)));
+        }
+        if ui.button("Stop video").clicked() {
+            self.stop();
+            self.inline_post = None;
+            self.open = false;
+        }
+        true
+    }
     pub fn open(&mut self, link: Option<&str>) {
+        self.inline_post = None;
         self.stop();
         self.input = link.unwrap_or("").to_owned();
         self.open = true;
@@ -296,6 +332,9 @@ impl Player {
                 }
             }
             ctx.request_repaint_after(Duration::from_millis(50));
+        }
+        if self.inline_post.is_some() {
+            return;
         }
         let mut open = self.open;
         egui::Window::new("Video player").open(&mut open).resizable(true).default_width(640.0).show(ctx,|ui| {

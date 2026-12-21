@@ -50,15 +50,18 @@ impl Images {
             });
         }
     }
-    pub fn show(&mut self, ui: &mut egui::Ui, url: &str) {
+    pub fn show(&mut self, ui: &mut egui::Ui, url: &str) -> Option<egui::Response> {
         if let Some(value) = self.textures.get(url) {
             if let Some(tex) = value {
                 let [w, h] = tex.size();
                 let max_w = ui.available_width().clamp(1.0, 460.0);
                 let scale = (max_w / w as f32).min(320.0 / h as f32).min(1.0);
-                ui.add(
-                    egui::Image::new(tex)
-                        .fit_to_exact_size(egui::vec2(w as f32 * scale, h as f32 * scale)),
+                return Some(
+                    ui.add(
+                        egui::Image::new(tex)
+                            .sense(egui::Sense::click())
+                            .fit_to_exact_size(egui::vec2(w as f32 * scale, h as f32 * scale)),
+                    ),
                 );
             } else {
                 ui.label("Image unavailable");
@@ -70,9 +73,13 @@ impl Images {
             ui.label("Loading image…");
             ui.ctx().request_repaint_after(Duration::from_millis(150));
         }
+        None
+    }
+    pub fn texture(&self, url: &str) -> Option<&egui::TextureHandle> {
+        self.textures.get(url).and_then(|t| t.as_ref())
     }
 }
-pub(crate) fn download(url: &str) -> Option<egui::ColorImage> {
+fn download_bytes(url: &str) -> Option<Vec<u8>> {
     // Image URLs come from public posts. Limit transfer, dimensions and memory.
     let parsed = url::Url::parse(url).ok()?;
     let host = parsed.host_str()?;
@@ -105,6 +112,10 @@ pub(crate) fn download(url: &str) -> Option<egui::ColorImage> {
     if bytes.len() > 5 * 1024 * 1024 {
         return None;
     }
+    Some(bytes)
+}
+
+fn decode(bytes: Vec<u8>) -> Option<image::DynamicImage> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
@@ -113,7 +124,18 @@ pub(crate) fn download(url: &str) -> Option<egui::ColorImage> {
     limits.max_image_height = Some(4096);
     limits.max_alloc = Some(64 * 1024 * 1024);
     reader.limits(limits);
-    let rgba = reader.decode().ok()?.thumbnail(1200, 1200).to_rgba8();
+    reader.decode().ok()
+}
+pub(crate) fn download_png(url: &str) -> Option<Vec<u8>> {
+    let img = decode(download_bytes(url)?)?;
+    let mut bytes = Cursor::new(Vec::new());
+    img.write_to(&mut bytes, image::ImageFormat::Png).ok()?;
+    Some(bytes.into_inner())
+}
+pub(crate) fn download(url: &str) -> Option<egui::ColorImage> {
+    let rgba = decode(download_bytes(url)?)?
+        .thumbnail(1200, 1200)
+        .to_rgba8();
     let size = [rgba.width() as usize, rgba.height() as usize];
     Some(egui::ColorImage::from_rgba_unmultiplied(
         size,

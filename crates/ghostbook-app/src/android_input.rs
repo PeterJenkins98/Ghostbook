@@ -270,3 +270,77 @@ pub fn play_video(url: &str, direct: bool) -> bool {
     })
     .is_some()
 }
+
+fn with_player_class(
+    f: impl FnOnce(
+        &mut jni::JNIEnv<'_>,
+        &JObject<'_>,
+        jni::objects::JClass<'_>,
+    ) -> jni::errors::Result<()>,
+) -> bool {
+    with_activity(|env, activity| {
+        let loader = env
+            .call_method(activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?
+            .l()?;
+        let name = env.new_string("org.ghostbook.VideoPlayer")?;
+        let class = env
+            .call_method(
+                loader,
+                "loadClass",
+                "(Ljava/lang/String;)Ljava/lang/Class;",
+                &[JValue::Object(&name)],
+            )?
+            .l()?;
+        f(env, activity, jni::objects::JClass::from(class))
+    })
+    .is_some()
+}
+pub fn open_inline_video(url: &str, direct: bool, bounds: [i32; 4]) -> bool {
+    with_player_class(|env, activity, class| {
+        let url = env.new_string(url)?;
+        env.call_static_method(
+            class,
+            "openInline",
+            "(Landroid/app/Activity;Ljava/lang/String;ZIIII)V",
+            &[
+                JValue::Object(activity),
+                JValue::Object(&url),
+                JValue::Bool(direct as u8),
+                JValue::Int(bounds[0]),
+                JValue::Int(bounds[1]),
+                JValue::Int(bounds[2]),
+                JValue::Int(bounds[3]),
+            ],
+        )?;
+        Ok(())
+    })
+}
+pub fn move_inline_video(bounds: [i32; 4], visible: bool) {
+    let _ = with_player_class(|env, activity, class| {
+        env.call_static_method(
+            class,
+            "moveInline",
+            "(Landroid/app/Activity;IIIIZ)V",
+            &[
+                JValue::Object(activity),
+                JValue::Int(bounds[0]),
+                JValue::Int(bounds[1]),
+                JValue::Int(bounds[2]),
+                JValue::Int(bounds[3]),
+                JValue::Bool(visible as u8),
+            ],
+        )?;
+        Ok(())
+    });
+}
+pub fn close_inline_video() {
+    let _ = with_player_class(|env, activity, class| {
+        env.call_static_method(
+            class,
+            "closeInline",
+            "(Landroid/app/Activity;)V",
+            &[JValue::Object(activity)],
+        )?;
+        Ok(())
+    });
+}
