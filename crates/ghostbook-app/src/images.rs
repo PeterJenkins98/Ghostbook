@@ -142,3 +142,27 @@ pub(crate) fn download(url: &str) -> Option<egui::ColorImage> {
         rgba.as_raw(),
     ))
 }
+
+/// Save actual MP4 attachment bytes, not a video thumbnail or manifest.
+pub(crate) fn download_video(url: &str) -> Option<Vec<u8>> {
+    if !ghostbook_core::public_pages::is_facebook_video_stream(url) {
+        return None;
+    }
+    let response = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(60))
+        .redirects(0)
+        .build()
+        .get(url)
+        .call()
+        .ok()?;
+    let mut data = Vec::new();
+    response
+        .into_reader()
+        .take(100 * 1024 * 1024 + 1)
+        .read_to_end(&mut data)
+        .ok()?;
+    if data.len() > 100 * 1024 * 1024 || data.len() < 12 || &data[4..8] != b"ftyp" {
+        return None;
+    }
+    Some(data)
+}

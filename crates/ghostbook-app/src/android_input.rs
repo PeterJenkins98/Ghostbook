@@ -169,6 +169,12 @@ pub fn share_text(text: &str) -> bool {
 
 /// Save to the shared Pictures collection without broad storage permission on Android 10+.
 pub fn save_image(bytes: &[u8], filename: &str) -> bool {
+    save_media(bytes, filename, false)
+}
+pub fn save_video(bytes: &[u8], filename: &str) -> bool {
+    save_media(bytes, filename, true)
+}
+fn save_media(bytes: &[u8], filename: &str, video: bool) -> bool {
     with_activity(|env, activity| {
         let version = env
             .get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?
@@ -189,8 +195,15 @@ pub fn save_image(bytes: &[u8], filename: &str) -> bool {
         let values = env.new_object("android/content/ContentValues", "()V", &[])?;
         for (key, val) in [
             ("_display_name", filename),
-            ("mime_type", "image/png"),
-            ("relative_path", "Pictures/Ghostbook"),
+            ("mime_type", if video { "video/mp4" } else { "image/png" }),
+            (
+                "relative_path",
+                if video {
+                    "Movies/Ghostbook"
+                } else {
+                    "Pictures/Ghostbook"
+                },
+            ),
         ] {
             let key = env.new_string(key)?;
             let val = env.new_string(val)?;
@@ -203,7 +216,11 @@ pub fn save_image(bytes: &[u8], filename: &str) -> bool {
         }
         let collection = env
             .get_static_field(
-                "android/provider/MediaStore$Images$Media",
+                if video {
+                    "android/provider/MediaStore$Video$Media"
+                } else {
+                    "android/provider/MediaStore$Images$Media"
+                },
                 "EXTERNAL_CONTENT_URI",
                 "Landroid/net/Uri;",
             )?

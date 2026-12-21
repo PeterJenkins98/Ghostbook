@@ -291,7 +291,7 @@ impl GhostbookApp {
         });
     }
 
-    fn save_attachment(&mut self, url: String) {
+    fn save_attachment(&mut self, url: String, video: bool) {
         if self.export_result.is_some() {
             self.set_status(StatusKind::Info, "An image is already being saved.");
             return;
@@ -300,24 +300,51 @@ impl GhostbookApp {
         self.export_result = Some(rx);
         self.set_status(StatusKind::Info, "Saving attachment…");
         std::thread::spawn(move || {
-            let result = images::download_png(&url)
-                .ok_or_else(|| "Could not load the image attachment.".to_owned())
+            let data = if video {
+                images::download_video(&url)
+            } else {
+                images::download_png(&url)
+            };
+            let result = data
+                .ok_or_else(|| {
+                    if video {
+                        "Could not load the MP4 video attachment (maximum 100 MB).".to_owned()
+                    } else {
+                        "Could not load the image attachment.".to_owned()
+                    }
+                })
                 .and_then(|data| {
                     let name = format!(
-                        "ghostbook-attachment-{}.png",
-                        chrono::Utc::now().format("%Y%m%d-%H%M%S-%3f")
+                        "ghostbook-attachment-{}.{}",
+                        chrono::Utc::now().format("%Y%m%d-%H%M%S-%3f"),
+                        if video { "mp4" } else { "png" }
                     );
                     #[cfg(target_os = "android")]
                     {
-                        if android_input::save_image(&data, &name) {
-                            Ok(format!("Saved to Pictures/Ghostbook/{name}"))
+                        if if video {
+                            android_input::save_video(&data, &name)
                         } else {
-                            Err("Could not save image; Android 10 or later is required.".to_owned())
+                            android_input::save_image(&data, &name)
+                        } {
+                            Ok(format!(
+                                "Saved to {}/Ghostbook/{name}",
+                                if video { "Movies" } else { "Pictures" }
+                            ))
+                        } else {
+                            Err(
+                                "Could not save attachment; Android 10 or later is required."
+                                    .to_owned(),
+                            )
                         }
                     }
                     #[cfg(not(target_os = "android"))]
                     {
-                        let folder = dirs::picture_dir()
+                        let folder = if video {
+                            dirs::video_dir()
+                        } else {
+                            dirs::picture_dir()
+                        };
+                        let folder = folder
                             .or_else(dirs::home_dir)
                             .ok_or("Cannot locate Pictures or home folder")?
                             .join("Ghostbook");
@@ -1284,7 +1311,7 @@ impl GhostbookApp {
     fn post_card(&mut self, ui: &mut egui::Ui, post: &Post) {
         let hovered = self.hovered_card.as_deref() == Some(post.id.as_str());
         let mut post_action: Option<u8> = None;
-        let mut attachment_to_save: Option<String> = None;
+        let mut attachment_to_save: Option<(String, bool)> = None;
         let inner = theme::card_frame(hovered).show(ui, |ui| {
             ui.horizontal(|ui| {
                 // Avatar: 26 px, initials 11 px
@@ -1372,7 +1399,8 @@ impl GhostbookApp {
                                         "Save attachment"
                                     };
                                     if ui.button(label).clicked() {
-                                        attachment_to_save = photos[0].url.clone();
+                                        attachment_to_save =
+                                            photos[0].url.clone().map(|u| (u, false));
                                         ui.close_menu();
                                     }
                                 } else if !photos.is_empty() {
@@ -1386,11 +1414,21 @@ impl GhostbookApp {
                                                 format!("Image {}", i + 1)
                                             };
                                             if ui.button(name).clicked() {
-                                                attachment_to_save = att.url.clone();
+                                                attachment_to_save =
+                                                    att.url.clone().map(|u| (u, false));
                                                 ui.close_menu();
                                             }
                                         }
                                     });
+                                }
+                                if let Some(video) = post.attachments.iter().find(|a| {
+                                    a.media_type.as_deref() == Some("video_stream")
+                                        && a.url.is_some()
+                                }) {
+                                    if ui.button("Save video attachment").clicked() {
+                                        attachment_to_save = video.url.clone().map(|u| (u, true));
+                                        ui.close_menu();
+                                    }
                                 }
                                 if ui.button("Save post as image").clicked() {
                                     post_action = Some(3);
@@ -1419,15 +1457,13 @@ impl GhostbookApp {
                     for att in &post.attachments {
                         let kind = att.media_type.as_deref();
                         if matches!(kind, Some("photo" | "video_thumbnail")) {
-                            if kind == Some("video_thumbnail") {
-                                has_preview = true;
-                            }
                             if kind == Some("video_thumbnail") && video_active {
                                 continue;
                             }
                             if let Some(url) = &att.url {
                                 if let Some(response) = self.images.show(ui, url) {
                                     if kind == Some("video_thumbnail") {
+                                        has_preview = true;
                                         #[cfg(target_os = "android")]
                                         {
                                             if self.android_inline_post.as_deref() == Some(&post.id)
@@ -1489,12 +1525,30 @@ impl GhostbookApp {
                             }
                         }
                     }
-                    if is_video
-                        && !has_preview
-                        && !video_active
-                        && ui.button("▶ Play video").clicked()
-                    {
-                        play = true;
+                    if is_video && !has_preview && !video_active {
+                        let response = ui.add(
+                            egui::Button::new("▶ Play video")
+                                .min_size(egui::vec2(ui.available_width().min(460.0), 120.0)),
+                        );
+                        #[cfg(target_os = "android")]
+                        if self.android_inline_post.as_deref() == Some(post.id.as_str()) {
+                            self.android_inline_rect = Some(response.rect);
+                            let visible = ui.clip_rect().contains_rect(response.rect)
+                                && self.tab == Tab::Feed;
+                            let bounds =
+                                Self::video_bounds(response.rect, ui.ctx().pixels_per_point());
+                            if self.android_inline_last != Some((bounds, visible)) {
+                                android_input::move_inline_video(bounds, visible);
+                                self.android_inline_last = Some((bounds, visible));
+                            }
+                        }
+                        if response.clicked() {
+                            play = true;
+                            #[cfg(target_os = "android")]
+                            {
+                                play_rect = Some(response.rect);
+                            }
+                        }
                     }
                     if play {
                         let direct = post
@@ -1542,8 +1596,8 @@ impl GhostbookApp {
             });
         });
 
-        if let Some(url) = attachment_to_save {
-            self.save_attachment(url);
+        if let Some((url, video)) = attachment_to_save {
+            self.save_attachment(url, video);
         }
         match post_action {
             Some(1) => {

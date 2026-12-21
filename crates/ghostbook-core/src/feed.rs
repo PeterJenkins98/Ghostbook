@@ -254,6 +254,7 @@ impl RefreshInbox {
     pub fn remember(&mut self, posts: &[Post]) {
         for post in posts {
             self.seen.insert(post.id.clone());
+            self.pending.remove(&post.id);
         }
     }
     pub fn stage(&mut self, posts: Vec<Post>) {
@@ -291,6 +292,12 @@ mod refresh_inbox_tests {
         inbox.stage(vec![p, n, old]);
         assert_eq!(inbox.count(), 1);
         assert_eq!(inbox.take().len(), 1);
+        assert_eq!(inbox.count(), 0);
+        let mut more = crate::api::demo_posts()[0].clone();
+        more.id = "later".into();
+        inbox.stage(vec![more.clone()]);
+        assert_eq!(inbox.count(), 1);
+        inbox.remember(&[more]);
         assert_eq!(inbox.count(), 0);
     }
 }

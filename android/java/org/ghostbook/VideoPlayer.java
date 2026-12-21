@@ -69,7 +69,7 @@ public final class VideoPlayer {
             } else {
                 WebView web=new WebView(activity); inlineWeb=web;
                 WebSettings settings=web.getSettings(); settings.setJavaScriptEnabled(true); settings.setDomStorageEnabled(true);
-                settings.setAllowFileAccess(false); settings.setAllowContentAccess(false); settings.setMediaPlaybackRequiresUserGesture(true);
+                settings.setAllowFileAccess(false); settings.setAllowContentAccess(false); settings.setMediaPlaybackRequiresUserGesture(false);
                 web.setWebChromeClient(new WebChromeClient());
                 web.setWebViewClient(new WebViewClient() {
                     @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -79,7 +79,7 @@ public final class VideoPlayer {
                 });
                 container.addView(web,new FrameLayout.LayoutParams(-1,-1));
                 String embed=new Uri.Builder().scheme("https").authority("www.facebook.com").path("/plugins/video.php")
-                        .appendQueryParameter("href",videoUrl).appendQueryParameter("show_text","false").build().toString();
+                        .appendQueryParameter("href",videoUrl).appendQueryParameter("show_text","false").appendQueryParameter("autoplay","true").build().toString();
                 web.loadUrl(embed);
             }
             Button close=new Button(activity); close.setText("X"); close.setContentDescription("Close video");
