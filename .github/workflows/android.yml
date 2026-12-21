@@ -54,6 +54,8 @@ jobs:
           ls "$SDK/platforms"
       - name: Install cargo-apk
         run: cargo install cargo-apk --version 0.10.0 --locked
+      - name: Build native video player bridge
+        run: ./android/build-player-dex.sh
       - name: Configure release signing
         # Prefer the stable release keystore from repository secrets so every
         # release is signed with the SAME key (APK upgrades require it).
@@ -100,6 +102,12 @@ jobs:
             grep -m 8 -E "^(error(\[|:)|Error: |panic)" apk.log | sed -e 's/%/%25/g' -e 's/^/::error title=cargo apk::/' || true
             exit "$status"
           fi
+      - name: Add and sign Android video player
+        run: |
+          apk=$(find target -name '*.apk' -not -name '*-unaligned.apk' | head -1)
+          test -n "$apk"
+          ./android/attach-player-dex.sh "$apk"
+          unzip -l "$apk" | grep classes.dex
       - name: Locate APK output
         run: |
           found=$(find . -name "*.apk" -not -name "*-unaligned.apk" -not -path "./.git/*" | head -20)

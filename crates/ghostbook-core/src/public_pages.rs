@@ -168,7 +168,7 @@ fn fetch_plugin(agent: &ureq::Agent, canonical: &str, follow: &Follow) -> Result
 }
 
 /// Accept only direct HTTPS Facebook/CDN media addresses, not still images.
-fn is_facebook_video_stream(input: &str) -> bool {
+pub fn is_facebook_video_stream(input: &str) -> bool {
     let Ok(url) = Url::parse(input) else {
         return false;
     };

@@ -8,3 +8,5 @@ ghostbook_deploy_key
 ghostbook_deploy_key.pub
 .ghostbook/
 .DS_Store
+
+/android/generated/

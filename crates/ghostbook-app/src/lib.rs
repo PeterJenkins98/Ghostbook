@@ -60,6 +60,8 @@ struct GhostbookApp {
     >,
     #[cfg(target_os = "android")]
     keyboard_visible: bool,
+    #[cfg(target_os = "android")]
+    video_input: Option<String>,
     feed: FeedEngine,
     tab: Tab,
     search_query: String,
@@ -194,6 +196,8 @@ impl GhostbookApp {
             feed_result: None,
             #[cfg(target_os = "android")]
             keyboard_visible: false,
+            #[cfg(target_os = "android")]
+            video_input: None,
             feed: FeedEngine::new(if public_mode {
                 Vec::new()
             } else {
@@ -667,6 +671,30 @@ impl eframe::App for GhostbookApp {
                 }
             }
         }
+        #[cfg(target_os = "android")]
+        if let Some(mut video_url) = self.video_input.take() {
+            let mut keep = true;
+            egui::Window::new("Play Facebook video").collapsible(false).show(ctx, |ui| {
+                ui.label("Paste a public Facebook video or post link:");
+                let response=ui.text_edit_singleline(&mut video_url);
+                android_input::paste_menu(&response, &mut video_url);
+                ui.horizontal(|ui| {
+                    if ui.button("Play").clicked() {
+                        let raw=video_url.trim();
+                        let direct=ghostbook_core::public_pages::is_facebook_video_stream(raw)
+                            && url::Url::parse(raw).ok().and_then(|u|u.host_str().map(|h|h.ends_with("fbcdn.net"))).unwrap_or(false);
+                        let permalink=url::Url::parse(raw).ok().is_some_and(|u| u.scheme()=="https" && matches!(u.host_str(),Some("facebook.com"|"www.facebook.com"|"m.facebook.com"|"web.facebook.com")) && u.port().is_none() && u.username().is_empty() && u.password().is_none() && (u.path().contains("/videos/") || u.path().contains("/reel/") || u.path().contains("/posts/") || (u.path().trim_end_matches('/')=="/watch" && u.query_pairs().any(|(k,v)| k=="v" && !v.is_empty()))));
+                        if !direct && !permalink { self.set_status(StatusKind::Error,"Enter a public Facebook video permalink or video stream."); }
+                        else if android_input::play_video(raw,direct) { keep=false; }
+                        else { self.set_status(StatusKind::Error,"Android player bridge unavailable. Rebuild the APK with the video-player scripts."); }
+                    }
+                    if ui.button("Cancel").clicked() { keep=false; }
+                });
+            });
+            if keep {
+                self.video_input = Some(video_url);
+            }
+        }
         #[cfg(not(target_os = "android"))]
         self.player.show(ctx);
         // --- Top bar: brand left; tabs + refresh right, refresh rightmost ---
@@ -1135,7 +1163,6 @@ impl GhostbookApp {
                             }
                         }
                     }
-                    #[cfg(not(target_os = "android"))]
                     if post.attachments.iter().any(|a| {
                         matches!(
                             a.media_type.as_deref(),
@@ -1148,7 +1175,13 @@ impl GhostbookApp {
                                 .iter()
                                 .find(|a| a.media_type.as_deref() == Some("video_stream"))
                                 .and_then(|a| a.url.as_deref());
-                            self.player.open(post.permalink.as_deref().or(direct));
+                            let link = post.permalink.as_deref().or(direct);
+                            #[cfg(not(target_os = "android"))]
+                            self.player.open(link);
+                            #[cfg(target_os = "android")]
+                            {
+                                self.video_input = Some(link.unwrap_or("").to_owned());
+                            }
                         }
                     }
                     if post
@@ -1157,11 +1190,7 @@ impl GhostbookApp {
                         .any(|a| a.media_type.as_deref() == Some("video_thumbnail"))
                     {
                         let hint = if post.permalink.is_some() {
-                            if cfg!(target_os = "android") {
-                                "Video preview — Android playback is not yet available."
-                            } else {
-                                "Video preview — use Play to try the public video link."
-                            }
+                            "Video preview — use Play to try the public video link."
                         } else {
                             "Video preview — Facebook did not provide a video permalink."
                         };

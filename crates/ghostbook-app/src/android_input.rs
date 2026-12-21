@@ -237,3 +237,36 @@ pub fn save_image(bytes: &[u8], filename: &str) -> bool {
     })
     .is_some()
 }
+
+/// Open the platform-hosted player dialog. Java marshals the work to the
+/// Android UI thread; failures are reported to the Rust UI rather than panicking.
+pub fn play_video(url: &str, direct: bool) -> bool {
+    with_activity(|env, activity| {
+        let loader = env
+            .call_method(activity, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?
+            .l()?;
+        let name = env.new_string("org.ghostbook.VideoPlayer")?;
+        let class = env
+            .call_method(
+                loader,
+                "loadClass",
+                "(Ljava/lang/String;)Ljava/lang/Class;",
+                &[JValue::Object(&name)],
+            )?
+            .l()?;
+        let class = jni::objects::JClass::from(class);
+        let video = env.new_string(url)?;
+        env.call_static_method(
+            class,
+            "open",
+            "(Landroid/app/Activity;Ljava/lang/String;Z)V",
+            &[
+                JValue::Object(activity),
+                JValue::Object(&video),
+                JValue::Bool(if direct { 1 } else { 0 }),
+            ],
+        )?;
+        Ok(())
+    })
+    .is_some()
+}
