@@ -73,6 +73,10 @@ struct GhostbookApp {
     #[cfg(target_os = "android")]
     android_inline_seen: bool,
     feed: FeedEngine,
+    follows_cache: Vec<Post>,
+    follows_cache_ready: bool,
+    clock_prefetch: Option<std::sync::mpsc::Receiver<(String, Vec<Post>)>>,
+    clock_cache: Option<(String, Vec<Post>)>,
     refresh_inbox: RefreshInbox,
     scroll_to_top: bool,
     fullscreen_image: Option<String>,
@@ -225,6 +229,10 @@ impl GhostbookApp {
             } else {
                 demo_posts()
             }),
+            follows_cache: Vec::new(),
+            follows_cache_ready: false,
+            clock_prefetch: None,
+            clock_cache: None,
             refresh_inbox: RefreshInbox::default(),
             scroll_to_top: false,
             fullscreen_image: None,
@@ -378,6 +386,65 @@ impl GhostbookApp {
         )
     }
 
+    fn clock_cache_key(&self) -> String {
+        let mut ids: Vec<_> = self
+            .store
+            .follows
+            .follows
+            .iter()
+            .filter(|f| {
+                self.store
+                    .settings
+                    .muted_pages
+                    .get(&f.id)
+                    .map_or(true, |until| *until <= chrono::Utc::now().timestamp())
+            })
+            .map(|f| f.id.clone())
+            .collect();
+        ids.sort();
+        // Source and token are checked without emitting the key anywhere.
+        format!(
+            "{:?}:{:?}:{}:{:?}",
+            self.store.settings.public_page_mode,
+            self.store.settings.access_token,
+            self.clock_anchor,
+            ids
+        )
+    }
+    fn preload_clock(&mut self) {
+        if self.store.settings.public_page_mode
+            || self.store.settings.access_token.trim().is_empty()
+        {
+            return;
+        }
+        let key = self.clock_cache_key();
+        let plan = plan_feed(
+            FeedKind::Clock,
+            &self.store.follows.follows,
+            &[],
+            &self.store.settings.muted_pages,
+            chrono::Utc::now().timestamp(),
+            self.clock_anchor,
+        );
+        let token = self.store.settings.access_token.clone();
+        let limit = self.store.settings.feed_limit.clamp(1, 50);
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.clock_prefetch = Some(rx);
+        std::thread::spawn(move || {
+            let client = GraphApiClient::new(token);
+            let mut posts = Vec::new();
+            for follow in &plan.pages {
+                if let Ok(mut page) = client.fetch_page_posts_until(&follow.id, limit, plan.until) {
+                    for post in &mut page {
+                        post.author.id = follow.id.clone();
+                    }
+                    posts.extend(page);
+                }
+            }
+            let _ = tx.send((key, prepare_posts(posts, &plan)));
+        });
+    }
+
     /// Detach the previous worker before starting another feed. A generation ID
     /// also protects against accepting results from a superseded request.
     fn invalidate_feed(&mut self) {
@@ -464,13 +531,34 @@ impl GhostbookApp {
         self.scroll_to_top = true;
         self.selected_page = None;
         self.visible_posts = usize::from(self.store.settings.posts_per_load.clamp(1, 50));
-        if kind == FeedKind::Clock {
-            self.clock_anchor = chrono::Utc::now().timestamp()
-                - i64::from(self.store.settings.clock_hours.clamp(1, 24)) * 3600;
-        }
+        // Keep the same frozen Clock anchor while switching tabs.
         self.selected_author = None;
         self.feed.set_posts(Vec::new());
-        if kind != FeedKind::Pages {
+        if self.follows_cache_ready && matches!(kind, FeedKind::Follows | FeedKind::Clock) {
+            let source = if kind == FeedKind::Clock {
+                self.clock_cache
+                    .as_ref()
+                    .filter(|(key, _)| *key == self.clock_cache_key())
+                    .map(|(_, p)| p.clone())
+                    .unwrap_or_else(|| self.follows_cache.clone())
+            } else {
+                self.follows_cache.clone()
+            };
+            let posts = prepare_posts(source, &self.current_plan());
+            self.refresh_inbox.seed(&posts);
+            self.feed.set_posts(posts);
+            self.schedule_refresh();
+            if !self.store.settings.public_page_mode
+                && kind == FeedKind::Clock
+                && self.clock_prefetch.is_none()
+                && self
+                    .clock_cache
+                    .as_ref()
+                    .map_or(true, |(key, _)| *key != self.clock_cache_key())
+            {
+                self.refresh_feed();
+            }
+        } else if kind != FeedKind::Pages {
             self.refresh_feed();
         } else {
             self.set_status(StatusKind::Info, "Select a page to load its posts.");
@@ -488,6 +576,9 @@ impl GhostbookApp {
             return;
         }
         let plan = self.current_plan();
+        if self.feed_kind == FeedKind::Follows {
+            self.preload_clock();
+        }
         if plan.pages.is_empty() {
             self.feed.set_posts(Vec::new());
             self.set_status(
@@ -768,6 +859,29 @@ impl eframe::App for GhostbookApp {
                 });
             }
         }
+        if let Some(rx) = &self.clock_prefetch {
+            match rx.try_recv() {
+                Ok((key, posts)) => {
+                    self.clock_prefetch = None;
+                    if key == self.clock_cache_key() {
+                        self.clock_cache = Some((key, posts.clone()));
+                        if self.feed_kind == FeedKind::Clock {
+                            let posts = prepare_posts(posts, &self.current_plan());
+                            if self.refresh_inbox.initialized() {
+                                self.refresh_inbox.stage(posts);
+                            } else {
+                                self.refresh_inbox.seed(&posts);
+                                self.feed.set_posts(posts);
+                            }
+                        }
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(250))
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.clock_prefetch = None,
+            }
+        }
         if let Some(rx) = &self.export_result {
             match rx.try_recv() {
                 Ok(result) => {
@@ -795,6 +909,14 @@ impl eframe::App for GhostbookApp {
                     if self.request_gate.accepts(request_id) {
                         // Apply current follows/mutes as well as the captured clock anchor.
                         let mut posts = prepare_posts(posts, &self.current_plan());
+                        if self.feed_kind == FeedKind::Follows
+                            && (!posts.is_empty() || errors.is_empty())
+                        {
+                            let mut combined = self.follows_cache.clone();
+                            combined.extend(posts.clone());
+                            self.follows_cache = prepare_posts(combined, &self.current_plan());
+                            self.follows_cache_ready = true;
+                        }
                         self.auto_paging_paused = append && !errors.is_empty();
                         if append {
                             self.refresh_inbox.remember(&posts);
@@ -1047,10 +1169,17 @@ impl GhostbookApp {
                 self.refresh_inbox = RefreshInbox::default();
                 self.scroll_to_top = true;
                 self.feed.set_posts(Vec::new());
+                if self.follows_cache_ready {
+                    let cached = prepare_posts(self.follows_cache.clone(), &self.current_plan());
+                    self.refresh_inbox.seed(&cached);
+                    self.feed.set_posts(cached);
+                }
                 if let Err(e) = self.store.save_settings() {
                     self.set_status(StatusKind::Error, format!("Could not save clock: {e}"));
                 }
-                self.refresh_feed();
+                if !self.store.settings.public_page_mode || !self.follows_cache_ready {
+                    self.refresh_feed();
+                }
             }
             ui.label(theme::caption("Shows available posts at or before this fixed time; Facebook may only return recent posts."));
         }
@@ -2010,6 +2139,8 @@ impl GhostbookApp {
         {
             self.invalidate_feed();
             self.refresh_inbox = RefreshInbox::default();
+            self.follows_cache.clear();
+            self.follows_cache_ready = false;
             self.older_cursors.clear();
             self.scroll_to_top = true;
             self.feed.set_posts(Vec::new());
